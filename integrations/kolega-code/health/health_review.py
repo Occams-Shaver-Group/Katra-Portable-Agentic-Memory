@@ -50,6 +50,11 @@ KNOWN_MACHINES = [m.strip() for m in
                   (os.environ.get("HEALTH_MACHINES", "host-a,client-mac.local") or "").split(",")
                   if m.strip()]
 
+# Local host label for the boot-forensics problem line. The scrubbed default
+# stays generic for the public tree; a deployment can set HEALTH_HOST to its
+# real machine name without editing tracked code.
+LOCAL_HOST = (os.environ.get("HEALTH_HOST", "host-a") or "host-a").strip() or "host-a"
+
 # Identity is deployment data. The alert is ADDRESSED to the local identity
 # (KATRA_USER_ID) but AUTHORED by the system identity (Katra): the inbox
 # candidate query excludes events authored by the consuming loop's own
@@ -335,7 +340,7 @@ def main() -> int:
         reason = forensics.get("reason", "")
         lines.append(f"BOOT FORENSICS: verdict={verdict}" + (f" ({reason})" if reason else ""))
         if verdict.upper() != "CLEAN":
-            problems.append(f"host-a: boot forensics {verdict} ({reason or 'no reason'}) — "
+            problems.append(f"{LOCAL_HOST}: boot forensics {verdict} ({reason or 'no reason'}) — "
                             "samples alone are not an all-clear; verify the last boot")
     if not machines:
         lines.append("- (no machine_health events in window — collectors not running yet?)")
