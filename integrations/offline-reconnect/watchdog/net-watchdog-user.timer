@@ -5,7 +5,7 @@
 Description=net-agent watchdog trigger (user, 30s)
 
 [Timer]
-OnBootSec=60
+OnActiveSec=30s
 OnUnitActiveSec=30s
 AccuracySec=5s
 Persistent=true
