@@ -10,6 +10,25 @@
     "database -> orchestration",
     "database -> processing",
     "database -> vault",
+    "infrastructure -> middleware",
+    "kernel -> authority",
+    "kernel -> code-graph",
+    "kernel -> composition",
+    "kernel -> database",
+    "kernel -> index",
+    "kernel -> infrastructure",
+    "kernel -> integration",
+    "kernel -> mcp-server",
+    "kernel -> memory",
+    "kernel -> middleware",
+    "kernel -> mission-cognition",
+    "kernel -> orchestration",
+    "kernel -> other",
+    "kernel -> processing",
+    "kernel -> routes",
+    "kernel -> skills",
+    "kernel -> utils",
+    "kernel -> vault",
     "mcp-server -> routes",
     "memory -> integration",
     "memory -> mission-cognition",
@@ -448,6 +467,12 @@
       "toArea": "processing"
     },
     {
+      "from": "src/services/infrastructure/database-optimization-service.ts",
+      "to": "src/middleware/performance-monitoring.ts",
+      "fromArea": "infrastructure",
+      "toArea": "middleware"
+    },
+    {
       "from": "src/services/memory/episodic-event-manager.ts",
       "to": "src/services/integration/agmt-affect-client.ts",
       "fromArea": "memory",
@@ -512,12 +537,6 @@
       "to": "src/database/connection.ts",
       "fromArea": "utils",
       "toArea": "database"
-    },
-    {
-      "from": "src/utils/caller-identity.ts",
-      "to": "src/services/memory/memory-scope-service.ts",
-      "fromArea": "utils",
-      "toArea": "memory"
     }
   ]
 }

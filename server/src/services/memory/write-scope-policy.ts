@@ -16,6 +16,7 @@
 
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { get_database } from '../../database/connection.js';
+import { DEFAULT_SHARED_ID } from '../../kernel/config/defaults.js';
 
 /** Memory kinds that are ALWAYS private — shared_id must never be set. */
 export const PERSONAL_KINDS: readonly string[] = [
@@ -76,8 +77,8 @@ export const PERSONAL_KINDS: readonly string[] = [
   'salience_inputs',
 ];
 
-/** Default shared scope for every non-personal write. */
-export const DEFAULT_SHARED_ID = 'my-team';
+/** Default shared scope for every non-personal write. Owned by the kernel. */
+export { DEFAULT_SHARED_ID } from '../../kernel/config/defaults.js';
 
 export interface WriteScopeRequest {
   /** user_id the caller asked to write under (honored for trusted callers only). */

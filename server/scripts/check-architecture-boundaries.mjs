@@ -56,6 +56,21 @@ const FORBIDDEN = [
   ...['processing', 'mission-cognition', 'integration', 'vault'].map((area) => ['memory', area]),
   // mission-cognition must not depend on processing or memory
   ...['processing', 'memory'].map((area) => ['mission-cognition', area]),
+  // infrastructure must not depend on middleware (for later features)
+  ['infrastructure', 'middleware'],
+  // kernel is the dependency-free foundation: it may import only kernel (and types)
+  ...[
+    'routes',
+    'middleware',
+    'mcp-server',
+    'index',
+    'database',
+    'utils',
+    'skills',
+    'composition',
+    'other',
+    ...SERVICE_AREAS,
+  ].map((area) => ['kernel', area]),
 ];
 
 const FORBIDDEN_SET = new Set(FORBIDDEN.map(([a, b]) => `${a}->${b}`));
@@ -72,6 +87,8 @@ function areaFor(relPosix) {
   if (relPosix.startsWith('routes/')) return 'routes';
   if (relPosix.startsWith('types/')) return 'types';
   if (relPosix.startsWith('skills/')) return 'skills';
+  if (relPosix.startsWith('kernel/')) return 'kernel';
+  if (relPosix.startsWith('composition/')) return 'composition';
   for (const area of SERVICE_AREAS) {
     if (relPosix.startsWith(`services/${area}/`)) return area;
   }
