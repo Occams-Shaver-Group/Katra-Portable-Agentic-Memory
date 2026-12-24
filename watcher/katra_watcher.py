@@ -26,13 +26,13 @@ import json
 import os
 import sys
 import time
-import uuid
 import hashlib
 import logging
 import argparse
-import requests
 from pathlib import Path
-from typing import Optional
+
+from sdk_client import KatraError, make_client
+from katra.exceptions import KatraToolError
 
 # ── Config ──────────────────────────────────────────────────────────────────
 DEFAULT_SESSIONS_DIR = os.path.expanduser("~/.openclaw/agents")
@@ -123,92 +123,25 @@ def store_session_to_memory(session_id: str, turns: list[str], provider: str, mo
         log.error("No API key configured. Set KATRA_API_KEY or api_key in config.")
         return 0
 
-    session = requests.Session()
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
+    # Build batched content
+    content = f"Session: {session_id} | Provider: {provider}/{model}\n"
+    content += "=" * 60 + "\n"
+    content += "\n---\n".join(turns)
 
     try:
-        # Initialize MCP session
-        r = session.post(
-            mcp_url,
-            headers=headers,
-            json={
-                # Unique per-request id — avoids response cross-wiring when calls
-                # are multiplexed over a shared mcp-session-id.
-                "jsonrpc": "2.0", "id": f"init-{uuid.uuid4().hex}", "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "katra-watcher", "version": "1.0"},
-                },
-            },
-            timeout=10,
-        )
-        mcp_sid = r.headers.get("mcp-session-id", "")
-        if not mcp_sid:
-            log.error("No session ID from MCP server")
-            return 0
-
-        # Send initialized notification (required before tool calls)
-        init_headers = dict(headers)
-        init_headers["mcp-session-id"] = mcp_sid
-        session.post(
-            mcp_url,
-            headers=init_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            timeout=10,
-        )
-
-        # Build batched content
-        content = f"Session: {session_id} | Provider: {provider}/{model}\n"
-        content += "=" * 60 + "\n"
-        content += "\n---\n".join(turns)
-
-        summary = turns[0][:200].replace("\n", " ") if turns else "Empty session"
-        if len(turns) > 1:
-            summary += f" (+{len(turns)-1} more turns)"
-
-        # Store memory
-        r2 = session.post(
-            mcp_url,
-            headers=init_headers,
-            json={
-                "jsonrpc": "2.0", "id": f"call-{uuid.uuid4().hex}", "method": "tools/call",
-                "params": {
-                    "name": "store_memory",
-                    "arguments": {
-                        "content": content,
-                        "user_id": user_id,
-                        "category": "event",
-                        "confidence": 0.9,
-                    },
-                },
-            },
-            timeout=30,
-        )
-
-        # Decode raw bytes as UTF-8 and concatenate all SSE data lines
-        raw_text = r2.content.decode('utf-8', errors='replace')
-        data_lines = [l[5:].lstrip() for l in raw_text.splitlines() if l.startswith("data:")]
-        if data_lines:
-            payload = "\n".join(data_lines)
-            try:
-                resp = json.loads(payload)
-                if resp.get("result"):
-                    return len(turns)
-                else:
-                    log.warning(f"store_memory error: {resp.get('error', 'unknown')}")
-            except json.JSONDecodeError as e:
-                log.error(f"Failed to parse SSE payload: {e}. payload={payload[:300]!r}")
-        else:
-            log.warning("No SSE response from store_memory")
-
+        client = make_client(mcp_url, api_key, timeout=30)
+        client.initialize()
+        client.call_tool("store_memory", {
+            "content": content,
+            "user_id": user_id,
+            "category": "event",
+            "confidence": 0.9,
+        })
+        return len(turns)
+    except KatraToolError as e:
+        log.warning(f"store_memory error: {e}")
         return 0
-
-    except requests.exceptions.ConnectionError as e:
+    except KatraError as e:
         log.error(f"MCP connection failed: {e} — is Katra running?")
         return 0
     except Exception as e:

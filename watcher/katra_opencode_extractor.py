@@ -17,11 +17,11 @@ import json
 import os
 import sqlite3
 import time
-import uuid
 import hashlib
 import logging
 import argparse
-import requests
+
+from sdk_client import KatraError, make_client
 
 # ── Config ──────────────────────────────────────────────────────────────────
 OPENCODE_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
@@ -112,79 +112,47 @@ def extract_turns(db_path: str) -> list[dict]:
 # ── MCP Client ───────────────────────────────────────────────────────────────
 
 class McpClient:
-    """Persistent MCP client that reuses the SSE session across calls."""
+    """Persistent MCP client backed by the canonical Katra Python SDK."""
 
     def __init__(self, mcp_url: str, api_key: str):
         self.mcp_url = mcp_url
-        self.session_headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
-        self.session_id = None
+        self.api_key = api_key
+        self._client = None
 
     def _initialize(self) -> bool:
         try:
-            r = requests.post(
-                self.mcp_url,
-                headers=self.session_headers,
-                json={
-                    "jsonrpc": "2.0",
-                    # Unique per-request id — avoids response cross-wiring when
-                    # calls are multiplexed over a shared mcp-session-id.
-                    "id": f"init-{uuid.uuid4().hex}",
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {},
-                        "clientInfo": {"name": "katra-opencode", "version": "2.0"},
-                    },
-                },
-                timeout=10,
-            )
-            sid = r.headers.get("mcp-session-id", "")
-            if sid:
-                self.session_id = sid
-                self.session_headers["mcp-session-id"] = sid
-                return True
-            log.error("No MCP session ID in initialize response")
+            client = make_client(self.mcp_url, self.api_key)
+            client.initialize()
+            self._client = client
+            return True
         except Exception as e:
             log.error(f"MCP initialize error: {e}")
+            self._client = None
         return False
 
     def call_tool(self, tool_name: str, arguments: dict) -> bool:
         """Call an MCP tool, re-initializing the session if needed."""
-        if not self.session_id:
-            if not self._initialize():
-                return False
+        if self._client is None and not self._initialize():
+            return False
 
-        try:
-            r = requests.post(
-                self.mcp_url,
-                headers=self.session_headers,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": f"call-{uuid.uuid4().hex}",
-                    "method": "tools/call",
-                    "params": {"name": tool_name, "arguments": arguments},
-                },
-                timeout=30,
-            )
-            data_line = [l for l in r.text.split("\n") if l.startswith("data:")]
-            if data_line:
-                resp = json.loads(data_line[0][6:])
-                if resp.get("result"):
-                    return True
-                err = resp.get("error", {})
-                if "session" in str(err).lower() or "not initialized" in str(err).lower():
-                    # Session expired — re-init and retry once
-                    self.session_id = None
-                    if self._initialize():
-                        return self.call_tool(tool_name, arguments)
+        for attempt in (1, 2):
+            try:
+                self._client.call_tool(tool_name, arguments)
+                return True
+            except KatraError as err:
+                msg = str(err).lower()
+                if attempt == 1 and ("session" in msg or "not initialized" in msg):
+                    # Session expired — recreate the client, re-init and retry once
+                    if not self._initialize():
+                        log.warning(f"MCP tool error: {err}")
+                        return False
+                    continue
                 log.warning(f"MCP tool error: {err}")
-        except Exception as e:
-            log.error(f"MCP call error: {e}")
-            self.session_id = None  # force re-init next time
+                return False
+            except Exception as e:
+                log.error(f"MCP call error: {e}")
+                self._client = None  # force re-init next time
+                return False
         return False
 
 

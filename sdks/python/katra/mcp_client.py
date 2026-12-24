@@ -157,6 +157,7 @@ class KatraMCPClient:
             },
         )
         self._server_info = response.get("result", {})
+        self._send_initialized_notification()
         _LOGGER.info(
             "MCP initialized — server: %s v%s",
             self._server_info.get("serverInfo", {}).get("name", "katra"),
@@ -243,6 +244,28 @@ class KatraMCPClient:
         if self._api_key:
             session.headers["Authorization"] = f"Bearer {self._api_key}"
         return session
+
+    def _send_initialized_notification(self) -> None:
+        """Send the MCP ``notifications/initialized`` notification (best-effort)."""
+        if not self._session_id:
+            return
+        url = f"{self._base_url}{self.MCP_ENDPOINT}"
+        headers = {"mcp-session-id": self._session_id}
+        try:
+            response = self._session.post(
+                url,
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers=headers,
+                timeout=self._timeout,
+                verify=self._verify,
+            )
+            if response.status_code >= 400:
+                _LOGGER.debug(
+                    "notifications/initialized returned HTTP %s",
+                    response.status_code,
+                )
+        except Exception as exc:
+            _LOGGER.debug("Failed to send notifications/initialized: %s", exc)
 
     def _rpc_request(
         self,

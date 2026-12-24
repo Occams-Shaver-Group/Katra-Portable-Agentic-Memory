@@ -22,12 +22,11 @@ import json
 import os
 import sys
 import time
-import uuid
 import logging
 import argparse
-import requests
 from pathlib import Path
-from typing import Optional
+
+from sdk_client import KatraError, KatraMCPClient, make_client
 
 HISTORY_FILE = os.path.expanduser("~/.claude/history.jsonl")
 DEFAULT_MCP_URL = os.environ.get("KATRA_MCP_URL", "http://localhost:3112/mcp")
@@ -111,51 +110,8 @@ def parse_history_file(history_file: str, start_offset: int = 0) -> tuple[dict[s
     return sessions, end_offset
 
 
-def initialize_mcp(session: requests.Session, mcp_url: str, api_key: str) -> Optional[str]:
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-
-    try:
-        r = session.post(
-            mcp_url,
-            headers=headers,
-            json={
-                # Unique per-request id — avoids response cross-wiring when calls
-                # are multiplexed over a shared mcp-session-id.
-                "jsonrpc": "2.0", "id": f"init-{uuid.uuid4().hex}", "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "claude-history-extractor", "version": "1.0"},
-                },
-            },
-            timeout=10,
-        )
-        mcp_sid = r.headers.get("mcp-session-id", "")
-        if not mcp_sid:
-            log.error("No MCP session ID returned")
-            return None
-
-        # Send initialized notification — required before tool calls
-        init_headers = dict(headers)
-        init_headers["mcp-session-id"] = mcp_sid
-        session.post(
-            mcp_url,
-            headers=init_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            timeout=10,
-        )
-        return mcp_sid
-    except Exception as e:
-        log.error(f"MCP initialization failed: {e}")
-    return None
-
-
-def store_session(session_id: str, turns: list[dict], session: requests.Session,
-                  mcp_url: str, headers: dict, user_id: str) -> bool:
+def store_session(session_id: str, turns: list[dict], client: KatraMCPClient,
+                  user_id: str) -> bool:
     """Store one session's prompts as a Katra memory."""
     lines = [f"Session: {session_id}", f"Project: {turns[0].get('project', '')}", ""]
     for turn in turns:
@@ -166,40 +122,15 @@ def store_session(session_id: str, turns: list[dict], session: requests.Session,
     content = "\n\n---\n".join(lines[:200])  # cap to avoid huge memories
 
     try:
-        r = session.post(
-            mcp_url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0", "id": f"call-{uuid.uuid4().hex}", "method": "tools/call",
-                "params": {
-                    "name": "store_memory",
-                    "arguments": {
-                        "content": content,
-                        "category": "event",
-                        "user_id": user_id,
-                        "tags": ["claude-code", "conversation", "auto-collected"],
-                    },
-                },
-            },
-            timeout=30,
-        )
-
-        # Decode raw bytes as UTF-8 to avoid charset mis-detection on text/event-stream
-        raw_text = r.content.decode('utf-8', errors='replace')
-        # Concatenate all SSE data lines (per SSE spec, multi-line data is possible)
-        data_lines = [l[5:].lstrip() for l in raw_text.splitlines() if l.startswith("data:")]
-        if data_lines:
-            payload = "\n".join(data_lines)
-            try:
-                resp = json.loads(payload)
-                if resp.get("result"):
-                    return True
-                else:
-                    log.warning(f"store_memory error: {resp.get('error', 'unknown')}")
-            except json.JSONDecodeError as e:
-                log.error(f"Failed to parse SSE payload: {e}. payload={payload[:300]!r}, full_len={len(raw_text)}")
-        else:
-            log.warning(f"No SSE data from store_memory. Status={r.status_code}, text={raw_text[:300]!r}")
+        client.call_tool("store_memory", {
+            "content": content,
+            "category": "event",
+            "user_id": user_id,
+            "tags": ["claude-code", "conversation", "auto-collected"],
+        })
+        return True
+    except KatraError as err:
+        log.warning(f"store_memory error: {err}")
     except Exception as e:
         log.error(f"store_memory request failed: {e}")
 
@@ -213,17 +144,12 @@ def process_history(history_file: str, state: dict, mcp_url: str, api_key: str,
         state["last_offset"] = new_offset
         return 0
 
-    session = requests.Session()
-    mcp_sid = initialize_mcp(session, mcp_url, api_key)
-    if not mcp_sid:
+    client = make_client(mcp_url, api_key)
+    try:
+        client.initialize()
+    except KatraError as e:
+        log.error(f"MCP initialization failed: {e}")
         return 0
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "mcp-session-id": mcp_sid,
-    }
 
     stored = 0
     for session_id, turns in sessions.items():
@@ -232,7 +158,7 @@ def process_history(history_file: str, state: dict, mcp_url: str, api_key: str,
         if prev == checksum:
             continue
 
-        if store_session(session_id, turns, session, mcp_url, headers, user_id):
+        if store_session(session_id, turns, client, user_id):
             state["processed_sessions"][session_id] = checksum
             stored += 1
             log.info(f"  Session {session_id[:12]}...: {len(turns)} prompts stored")

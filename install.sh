@@ -519,14 +519,26 @@ install_watcher() {
 
     mkdir -p "$KATRA_HOME"
     local f
-    for f in katra_watcher.py katra_opencode_extractor.py claude_history_extractor.py kolega_code_extractor.py; do
+    for f in katra_watcher.py katra_opencode_extractor.py claude_history_extractor.py kolega_code_extractor.py sdk_client.py; do
         if [ -f "$wsrc/$f" ]; then
             install -m 644 "$wsrc/$f" "$KATRA_HOME/$f"
         else
             warn "$f missing from $wsrc"
         fi
     done
-    ok "extractors installed to $KATRA_HOME"
+    if [ -d "$SRC_DIR/sdks/python/katra" ]; then
+        mkdir -p "$KATRA_HOME/katra"
+        for f in __init__.py client.py mcp_client.py exceptions.py; do
+            if [ -f "$SRC_DIR/sdks/python/katra/$f" ]; then
+                install -m 644 "$SRC_DIR/sdks/python/katra/$f" "$KATRA_HOME/katra/$f"
+            else
+                warn "katra/$f missing from $SRC_DIR/sdks/python/katra"
+            fi
+        done
+    else
+        warn "$SRC_DIR/sdks/python/katra not found; watcher SDK not installed"
+    fi
+    ok "extractors and SDK installed to $KATRA_HOME"
 
     # Config: generate once, then leave alone.
     local cfg="$KATRA_HOME/watcher-config.json"
@@ -661,7 +673,9 @@ do_uninstall() {
     step "Removing watcher files"
     rm -f "$KATRA_HOME"/katra_watcher.py "$KATRA_HOME"/katra_opencode_extractor.py \
           "$KATRA_HOME"/claude_history_extractor.py "$KATRA_HOME"/kolega_code_extractor.py \
+          "$KATRA_HOME"/sdk_client.py \
           "$KATRA_HOME"/watcher-config.json "$KATRA_HOME"/watcher-state.json "$KATRA_HOME"/backfill.log
+    rm -rf "$KATRA_HOME/katra"
     ok "watcher files removed from $KATRA_HOME"
 
     if [ "$PURGE" = 1 ]; then
