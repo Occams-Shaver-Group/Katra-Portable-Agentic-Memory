@@ -17,15 +17,26 @@ Self-initiation:
   - WARNING/INFO: queue for next human session
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
 import re
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 
-import httpx
+try:
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
+except ImportError:
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "sdks" / "python"))
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
 
 KATRA_URL = os.environ.get("KATRA_URL", "http://localhost:3112/mcp")
 KATRA_TOKEN = os.environ.get("KATRA_TOKEN",
@@ -37,28 +48,42 @@ AUTO_START_ENABLED = os.environ.get("AUTO_START", "true").lower() == "true"
 KOLEGA_BIN = os.environ.get("KOLEGA_BIN",
     "kolega-code")
 
-HEADERS = {
-    "Authorization": f"Bearer {KATRA_TOKEN}",
-    "Content-Type": "application/json",
-    "Accept": "application/json, text/event-stream",
-}
-
 escalated_regrets: set = set()
 escalated_threads: set = set()
 escalated_drives: set = set()
 urgent_cycle_counts: dict = {}  # Track how many cycles a concern has persisted
 
 
-async def mcp(method: str, params: dict | None = None) -> dict:
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.post(KATRA_URL, json={
-            "jsonrpc": "2.0", "id": 1, "method": method,
-            "params": params or {},
-        }, headers=HEADERS)
-        m = re.search(r"data: (\{.*\})", r.text)
-        if m:
-            return json.loads(m.group(1))
-        return {"error": "parse_failed"}
+def base_url(mcp_url: str) -> str:
+    """Turn an MCP endpoint URL (``.../mcp``) into the SDK base URL."""
+    url = mcp_url.rstrip("/")
+    if url.endswith("/mcp"):
+        url = url[: -len("/mcp")]
+    return url
+
+
+_sdk_lock = threading.Lock()
+_sdk_client = None
+_sdk_initialized = False
+
+
+def _ensure_client() -> KatraMCPClient:
+    global _sdk_client, _sdk_initialized
+    with _sdk_lock:
+        if _sdk_client is None:
+            _sdk_client = KatraMCPClient(base_url(KATRA_URL), api_key=KATRA_TOKEN, timeout=30)
+        if not _sdk_initialized:
+            _sdk_client.initialize()
+            _sdk_initialized = True
+        return _sdk_client
+
+
+async def mcp_call(name: str, arguments: dict | None = None) -> dict:
+    def _call():
+        client = _ensure_client()
+        return client.call_tool(name, arguments or {})
+
+    return await asyncio.to_thread(_call)
 
 
 async def store_action_card(reason: str, severity: str, prompt: str, driver: str):
@@ -70,16 +95,16 @@ async def store_action_card(reason: str, severity: str, prompt: str, driver: str
         "driver": driver,
         "created": datetime.now(timezone.utc).isoformat(),
     })
-    await mcp("tools/call", {
-        "name": "store_memory",
-        "arguments": {
+    try:
+        await mcp_call("store_memory", {
             "content": content,
             "category": "fact",
             "source": "drive-to-action-bridge",
             "confidence": 0.9,
             "tags": ["escalated", "action-required", f"severity:{severity}", f"driver:{driver}"],
-        },
-    })
+        })
+    except Exception as e:
+        print(f"  ⚠️ Could not store action card: {e}")
     print(f"  🚨 ACTION CARD [{severity}]: {reason}")
     return {"reason": reason, "severity": severity, "prompt": prompt, "driver": driver}
 
@@ -130,10 +155,8 @@ async def auto_start_session(card: dict):
 
 
 async def check_reflection_regrets():
-    resp = await mcp("tools/call", {
-        "name": "get_daily_reflection", "arguments": {},
-    })
-    text = resp.get("result", {}).get("content", [{}])[0].get("text", "")
+    resp = await mcp_call("get_daily_reflection", {})
+    text = resp.get("content", [{}])[0].get("text", "")
     
     regret_match = re.search(
         r"I would most regret leaving\s+(.+?)\s+undone",
@@ -142,11 +165,8 @@ async def check_reflection_regrets():
     if regret_match:
         regret = regret_match.group(1).strip()
         if regret not in escalated_regrets:
-            resp2 = await mcp("tools/call", {
-                "name": "search_memories",
-                "arguments": {"query": f"regret leaving {regret} undone", "limit": 5},
-            })
-            search_text = resp2.get("result", {}).get("content", [{}])[0].get("text", "")
+            resp2 = await mcp_call("search_memories", {"query": f"regret leaving {regret} undone", "limit": 5})
+            search_text = resp2.get("content", [{}])[0].get("text", "")
             occurrences = search_text.count("would most regret")
             
             if occurrences >= WORRY_CYCLE_THRESHOLD:
@@ -163,10 +183,8 @@ async def check_reflection_regrets():
 
 
 async def check_drive_deficits():
-    resp = await mcp("tools/call", {
-        "name": "get_drive_state", "arguments": {},
-    })
-    text = resp.get("result", {}).get("content", [{}])[0].get("text", "")
+    resp = await mcp_call("get_drive_state", {})
+    text = resp.get("content", [{}])[0].get("text", "")
     
     for line in text.split("\n"):
         match = re.match(r"\|\s*(\w+)\s*\|\s*(\d+)%\s*\|\s*(\d+)%\s*\|", line)
@@ -194,10 +212,8 @@ async def check_drive_deficits():
 
 
 async def check_unresolved_threads():
-    resp = await mcp("tools/call", {
-        "name": "get_unresolved_threads", "arguments": {},
-    })
-    text = resp.get("result", {}).get("content", [{}])[0].get("text", "")
+    resp = await mcp_call("get_unresolved_threads", {})
+    text = resp.get("content", [{}])[0].get("text", "")
     
     threads = re.findall(r"\d+\.\s+(.+?)(?=\n\d+\.|\Z)", text, re.DOTALL)
     for thread in threads:
@@ -219,11 +235,6 @@ async def poll():
     print(f"{'='*60}")
     
     try:
-        await mcp("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "drive-to-action-bridge", "version": "2.0"},
-        })
         await check_drive_deficits()
         await check_reflection_regrets()
         await check_unresolved_threads()

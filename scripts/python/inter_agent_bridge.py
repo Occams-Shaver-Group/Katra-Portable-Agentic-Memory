@@ -20,11 +20,19 @@ import hashlib
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
-from urllib.request import urlopen, Request
-from urllib.error import URLError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from katra_env import get_key
+
+try:
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
+except ImportError:
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "sdks" / "python"))
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("inter-agent-bridge")
@@ -44,54 +52,39 @@ SEEN_HASHES_FILE = os.path.expanduser("~/.katra/inter-agent-seen.json")
 
 # ── MCP Client ─────────────────────────────────────────────────────────────
 
+def base_url(mcp_url: str) -> str:
+    """Turn an MCP endpoint URL (``.../mcp``) into the SDK base URL."""
+    url = mcp_url.rstrip("/")
+    if url.endswith("/mcp"):
+        url = url[: -len("/mcp")]
+    return url
+
+
 class MCPClient:
     def __init__(self):
-        self._session_id: Optional[str] = None
-        # Monotonic JSON-RPC request id. Concurrent calls multiplexed over a
-        # single mcp-session-id are matched to responses BY id; reusing a fixed
-        # id (previously always 1) collides under concurrency and cross-wires or
-        # drops responses. A unique id per request keeps them demultiplexable.
-        self._rpc_id = 0
+        self._client: Optional[KatraMCPClient] = None
 
-    def _next_id(self) -> int:
-        self._rpc_id += 1
-        return self._rpc_id
+    def _ensure_client(self) -> KatraMCPClient:
+        if self._client is None:
+            self._client = KatraMCPClient(base_url(MCP_URL), api_key=API_KEY, timeout=15)
+        return self._client
 
-    def _headers(self) -> dict:
-        h = {
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-            "x-mcp-auth": API_KEY,
-        }
-        if self._session_id:
-            h["mcp-session-id"] = self._session_id
-        return h
-
-    def _rpc(self, method: str, params: dict) -> Any:
-        payload = {"jsonrpc": "2.0", "id": self._next_id(), "method": method, "params": params}
-        req = Request(MCP_URL, data=json.dumps(payload).encode(), headers=self._headers(), method="POST")
+    def initialize(self) -> bool:
+        client = self._ensure_client()
         try:
-            with urlopen(req, timeout=15) as resp:
-                if "mcp-session-id" in resp.headers:
-                    self._session_id = resp.headers["mcp-session-id"]
-                raw = resp.read().decode()
-                return _parse_sse(raw)
-        except URLError as e:
-            logger.warning(f"MCP call failed: {e}")
-            return None
-
-    def initialize(self):
-        result = self._rpc("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "inter-agent-bridge", "version": "1.0"},
-        })
-        if result:
-            self._rpc("notifications/initialized", {})
-        return result is not None
+            client.initialize()
+            return True
+        except KatraError as e:
+            logger.warning(f"MCP initialize failed: {e}")
+            return False
 
     def call_tool(self, name: str, args: dict) -> Any:
-        return self._rpc("tools/call", {"name": name, "arguments": args})
+        client = self._ensure_client()
+        try:
+            return client.call_tool(name, args)
+        except KatraError as e:
+            logger.warning(f"MCP call failed: {e}")
+            return None
 
     def get_auto_journal(self, agent_id: str, limit: int = 10) -> list[dict]:
         result = self.call_tool("get_auto_journal", {"user_id": agent_id, "limit": limit})
@@ -122,26 +115,6 @@ class MCPClient:
 
     def get_identity_kernel(self, agent_id: str):
         return self.call_tool("get_identity_kernel", {"user_id": agent_id})
-
-
-def _parse_sse(raw: str) -> Any:
-    data_lines = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if line.startswith("data:"):
-            data_lines.append(line[5:].lstrip())
-    if not data_lines:
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-    try:
-        parsed = json.loads("\n".join(data_lines))
-    except json.JSONDecodeError:
-        return None
-    if isinstance(parsed, dict):
-        return parsed.get("result") or parsed.get("error")
-    return parsed
 
 
 def _extract_entries(result: Any) -> list[dict]:
