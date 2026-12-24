@@ -99,34 +99,10 @@
       "toArea": "processing"
     },
     {
-      "from": "src/services/memory/episodic-event-manager.ts",
-      "to": "src/services/processing/valence-tagger.ts",
-      "fromArea": "memory",
-      "toArea": "processing"
-    },
-    {
-      "from": "src/services/memory/episodic-event-manager.ts",
-      "to": "src/services/vault/denylist.ts",
-      "fromArea": "memory",
-      "toArea": "vault"
-    },
-    {
       "from": "src/services/memory/memory-manager.ts",
       "to": "src/services/processing/memory-decay-service.ts",
       "fromArea": "memory",
       "toArea": "processing"
-    },
-    {
-      "from": "src/services/memory/memory-synthesis-service.ts",
-      "to": "src/services/vault/denylist.ts",
-      "fromArea": "memory",
-      "toArea": "vault"
-    },
-    {
-      "from": "src/services/memory/prospective-memory-service.ts",
-      "to": "src/services/vault/denylist.ts",
-      "fromArea": "memory",
-      "toArea": "vault"
     },
     {
       "from": "src/services/memory/working-memory-service.ts",
