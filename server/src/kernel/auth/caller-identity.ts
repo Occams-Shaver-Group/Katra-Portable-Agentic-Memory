@@ -52,3 +52,18 @@ export function runWithCaller<T>(identity: CallerIdentity, fn: () => T): T {
 export function getCaller(): CallerIdentity {
   return callerStorage.getStore() ?? SAFE_DEFAULT_CALLER;
 }
+
+// F1 (identity separation): the effective user_id is derived from the CALLER
+// (resolved from loopback / the presented API key), not from a process-wide
+// default. Trusted callers (loopback, admin key) may supply user_id in the
+// input; untrusted callers are ALWAYS bound to their own user_id (input
+// ignored — the IDOR boundary is unchanged).
+export function resolveUserId(inputUserId?: unknown): string {
+  const caller = getCaller();
+  const provided =
+    typeof inputUserId === 'string' && inputUserId.trim().length > 0
+      ? inputUserId.trim()
+      : undefined;
+  if (caller.trusted && provided) return provided;
+  return caller.user_id;
+}
