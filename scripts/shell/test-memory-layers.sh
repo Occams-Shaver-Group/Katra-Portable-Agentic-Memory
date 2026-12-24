@@ -7,7 +7,7 @@ MCP_URL="http://localhost:3112/mcp"
 API_URL="http://localhost:9012"
 MCP_KEY="${KATRA_MCP_KEY:-your-mcp-key}"
 API_KEY="${KATRA_ADMIN_KEY:-your-admin-key}"
-SESSION_ID=""
+HELPER="$(cd "$(dirname "$0")" && pwd)/katra_mcp.py"
 PASS=0
 FAIL=0
 SKIP=0
@@ -19,14 +19,8 @@ header() { echo ""; echo "══════════════════
 
 # Helper: call MCP tool
 mcp_call() {
-  local tool_name="$1"
-  local args="$2"
-  curl -s -X POST "$MCP_URL" \
-    -H "Authorization: Bearer $MCP_KEY" \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
-    -H "mcp-session-id: $SESSION_ID" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool_name\",\"arguments\":$args}}"
+  local tool_name="$1" args="${2:-{}}"
+  python3 "$HELPER" call "$tool_name" "$args"
 }
 
 # Helper: extract text from MCP response
@@ -53,41 +47,7 @@ else:
 header "MCP SESSION INIT"
 # ════════════════════════════════════════════════
 
-INIT_HEADERS=$(mktemp)
-curl -s -D "$INIT_HEADERS" -X POST "$MCP_URL" \
-  -H "Authorization: Bearer $MCP_KEY" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' > /dev/null
-
-SESSION_ID=$(grep -i "mcp-session-id" "$INIT_HEADERS" | tr -d '\r' | awk '{print $2}')
-rm -f "$INIT_HEADERS"
-
-if [ -n "$SESSION_ID" ]; then
-  ok "MCP session initialized ($SESSION_ID)"
-else
-  fail "MCP session init" "No session ID returned"
-  exit 1
-fi
-
-# Send initialized notification
-curl -s -X POST "$MCP_URL" \
-  -H "Authorization: Bearer $MCP_KEY" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $SESSION_ID" \
-  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' > /dev/null
-
-# ════════════════════════════════════════════════
-header "MCP TOOLS LIST (expect 29)"
-# ════════════════════════════════════════════════
-
-TOOLS_RAW=$(curl -s -X POST "$MCP_URL" \
-  -H "Authorization: Bearer $MCP_KEY" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $SESSION_ID" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+TOOLS_RAW=$(python3 "$HELPER" tools-list)
 
 TOOL_COUNT=$(echo "$TOOLS_RAW" | python3 -c "
 import sys,json
@@ -102,9 +62,20 @@ tools=d.get('result',{}).get('tools',[])
 print(len(tools))
 for t in tools:
     print(f'  - {t[\"name\"]}')
-" 2>/dev/null)
+" 2>/dev/null || echo "0")
 
 COUNT=$(echo "$TOOL_COUNT" | head -1)
+if [ "$COUNT" -ge 20 ] 2>/dev/null; then
+  ok "MCP session initialized (SDK transport, $COUNT tools)"
+else
+  fail "MCP session init" "Only ${COUNT:-0} tools available"
+  exit 1
+fi
+
+# ════════════════════════════════════════════════
+header "MCP TOOLS LIST (expect 29)"
+# ════════════════════════════════════════════════
+
 if [ "$COUNT" -ge 20 ] 2>/dev/null; then
   ok "MCP tools available ($COUNT tools)"
   echo "$TOOL_COUNT" | tail -n +2
