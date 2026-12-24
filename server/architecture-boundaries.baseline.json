@@ -65,12 +65,6 @@
   ],
   "violations": [
     {
-      "from": "src/middleware/caller-auth.ts",
-      "to": "src/services/integration/tenant-service.ts",
-      "fromArea": "middleware",
-      "toArea": "integration"
-    },
-    {
       "from": "src/routes/admin-routes.ts",
       "to": "src/database/connection.ts",
       "fromArea": "routes",
@@ -455,12 +449,6 @@
       "toArea": "processing"
     },
     {
-      "from": "src/services/infrastructure/database-optimization-service.ts",
-      "to": "src/middleware/performance-monitoring.ts",
-      "fromArea": "infrastructure",
-      "toArea": "middleware"
-    },
-    {
       "from": "src/services/memory/episodic-event-manager.ts",
       "to": "src/services/integration/agmt-affect-client.ts",
       "fromArea": "memory",
@@ -519,12 +507,6 @@
       "to": "src/services/processing/creative-baton-resume.ts",
       "fromArea": "mission-cognition",
       "toArea": "processing"
-    },
-    {
-      "from": "src/utils/api-key-manager.ts",
-      "to": "src/database/connection.ts",
-      "fromArea": "utils",
-      "toArea": "database"
     }
   ]
 }
