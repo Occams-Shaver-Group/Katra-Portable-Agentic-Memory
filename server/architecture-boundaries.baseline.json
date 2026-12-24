@@ -105,36 +105,6 @@
       "toArea": "infrastructure"
     },
     {
-      "from": "src/routes/ingestion-routes.ts",
-      "to": "src/database/tenant-context.ts",
-      "fromArea": "routes",
-      "toArea": "database"
-    },
-    {
-      "from": "src/routes/ingestion-routes.ts",
-      "to": "src/services/memory/write-scope-policy.ts",
-      "fromArea": "routes",
-      "toArea": "memory"
-    },
-    {
-      "from": "src/routes/ingestion-routes.ts",
-      "to": "src/services/processing/dispatch-service.ts",
-      "fromArea": "routes",
-      "toArea": "processing"
-    },
-    {
-      "from": "src/routes/ingestion-routes.ts",
-      "to": "src/services/processing/extraction-service.ts",
-      "fromArea": "routes",
-      "toArea": "processing"
-    },
-    {
-      "from": "src/routes/ingestion-routes.ts",
-      "to": "src/services/processing/session-ingestion-service.ts",
-      "fromArea": "routes",
-      "toArea": "processing"
-    },
-    {
       "from": "src/services/memory/episodic-event-manager.ts",
       "to": "src/services/integration/agmt-affect-client.ts",
       "fromArea": "memory",
