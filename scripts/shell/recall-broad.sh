@@ -1,45 +1,10 @@
 #!/bin/bash
 # Broad memory recall across all test user IDs
-MCP="http://localhost:3112/mcp"
-KEY="${KATRA_MCP_KEY:-your-mcp-key}"
-
-SID=$(curl -s -D - -o /dev/null -X POST "$MCP" \
-  -H "Authorization: Bearer $KEY" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"recall-broad","version":"1"}}}' \
-  | grep -i mcp-session-id | tr -d '\r' | awk '{print $2}')
-
-curl -s -X POST "$MCP" \
-  -H "Authorization: Bearer $KEY" \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -H "mcp-session-id: $SID" \
-  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' > /dev/null
+HELPER="$(cd "$(dirname "$0")" && pwd)/katra_mcp.py"
 
 mcp_call() {
-  local name="$1" args="$2"
-  curl -s -X POST "$MCP" \
-    -H "Authorization: Bearer $KEY" \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
-    -H "mcp-session-id: $SID" \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}" \
-    | python3 -c "
-import sys,json
-raw=sys.stdin.read()
-if raw.startswith('event:'):
-    for line in raw.split('\n'):
-        if line.startswith('data: '):
-            raw=line[6:]
-            break
-d=json.loads(raw)
-tc=d.get('result',{}).get('content',[])
-if tc and isinstance(tc,list) and len(tc)>0:
-    print(tc[0].get('text',''))
-else:
-    print(json.dumps(d.get('result',d.get('error','?')),indent=2))
-" 2>/dev/null
+  local name="$1" args="${2:-{}}"
+  python3 "$HELPER" text "$name" "$args"
 }
 
 query_user() {
