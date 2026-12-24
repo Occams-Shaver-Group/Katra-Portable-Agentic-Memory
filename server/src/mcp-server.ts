@@ -61,6 +61,16 @@ import {
   handleRetractMemory,
 } from './services/orchestration/mcp-memory-write-service.js';
 import {
+  handleGetMemoryDecayStats,
+  handleGetQuarantinedMemories,
+  handleGetSalienceState,
+  handleGetAttentionReport,
+  handleGetDriveState,
+  handleGetSourceTrust,
+  handleGetActionPolicy,
+  handleGetIdentityKernel,
+} from './services/orchestration/mcp-state-tools-service.js';
+import {
   getSemanticMemoryService,
   getCompactionQueueService,
   getMemorySynthesisService,
@@ -75,11 +85,7 @@ import { runWithCaller, getCaller, resolveUserId, type CallerIdentity } from './
 import { resolveMcpTenant, withMcpTenant } from './middleware/mcp-tenant.js';
 import { ReflectionStore } from './services/infrastructure/reflection-store.js';
 import { MemoryIntegrityService } from './services/infrastructure/memory-integrity.js';
-import { salienceService, driveStateService, emotionalContextService, identityKernelService, actionPolicyService } from './services/orchestration/orchestration-services.js';
 import { SleepConsolidationService } from './services/processing/sleep-consolidation-service.js';
-import { MemoryDecayService } from './services/processing/memory-decay-service.js';
-import { AnomalyDetectionService } from './services/processing/anomaly-detection-service.js';
-import { SalienceService } from './services/processing/salience-service.js';
 import { affectEngine, stimulusFromToolCall } from './services/processing/affect-engine.js';
 import { agmtAffectConfig, affectSearch } from './services/integration/agmt-affect-client.js';
 import { COGNITIVE_TOOL_DEFS, dispatchCognitiveTool, dispatchSchedulerTool, dispatchUncertaintyTool, dispatchActivationTool } from './services/mission-cognition/mcp-tools.js';
@@ -126,8 +132,6 @@ const UNCERTAINTY_TOOL_NAMES = [
   'get_trigger_report', 'create_blind_work_item', 'record_trigger_outcome',
   'get_hypothesis_diversity',
 ];
-import { MotivationalEngine } from './services/processing/motivational-engine.js';
-import { DecisionActionService } from './services/processing/decision-action-service.js';
 import { SelfModelService } from './services/processing/self-model-service.js';
 import { GoalManager } from './services/processing/goal-manager.js';
 import { SkillLoaderService } from './services/memory/skill-loader-service.js';
@@ -1124,18 +1128,6 @@ export function registeredToolNames(): string[] {
   return tools.map(t => t.name);
 }
 
-// ── Memory Decay handlers ────────────────────────────────────────
-
-async function handleGetMemoryDecayStats(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ user_id: z.string().optional() }).parse(args);
-  const userId = resolveUserId(input.user_id);
-  const service = MemoryDecayService.get_instance();
-  const stats = await service.getDecayStats(userId);
-  if (stats.length === 0) return [{ type: 'text', text: 'No memory decay data available yet.' }];
-  const lines = stats.map(s => `**${(s.memoryType || 'unknown').toUpperCase()}** — ${s.totalMemories} total, ${s.decayedCount} decayed, ${s.reinforcedCount} reinforced (avg strength: ${s.averageStrength}, min: ${s.minStrength}, max: ${s.maxStrength})`);
-  return [{ type: 'text', text: `## Memory Decay Statistics\n\n${lines.join('\n\n')}` }];
-}
-
 // ── Read-only read-tools handlers (Orchestration — F2.3) ───────────
 // The get_anomaly_report / get_error_report / get_memory_diagnostics /
 // get_daily_reflection / get_unresolved_threads handler bodies moved to
@@ -1151,109 +1143,24 @@ export {
   getUnresolvedThreads as handleGetUnresolvedThreads,
 };
 
-// ── Anomaly Detection handlers ────────────────────────────────────
-
-async function handleGetQuarantinedMemories(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ user_id: z.string().optional() }).parse(args);
-  const userId = resolveUserId(input.user_id);
-  const service = AnomalyDetectionService.get_instance();
-  const quarantined = await service.getQuarantinedMemories(userId);
-  if (quarantined.length === 0) return [{ type: 'text', text: 'No quarantined memories.' }];
-  const lines = quarantined.map((q, i) => `${i + 1}. \`${q.memory_id}\` — z=${q.z_score.toFixed(2)}, type=${q.memory_type}, quarantine: ${new Date(q.quarantined_at).toISOString().split('T')[0]}`);
-  return [{ type: 'text', text: `## Quarantined Memories (${quarantined.length})\n\n${lines.join('\n')}\n\n*Auto-rehab at 3 independent corroborations.*` }];
-}
-
-// ── Salience handlers ─────────────────────────────────────────────
-
-async function handleGetSalienceState(): Promise<TextContent[]> {
-  const service = SalienceService.get_instance();
-  const report = service.getAttentionReport();
-  const scores = report.recent_scores || [];
-  const avgScore = scores.length > 0
-    ? parseFloat((scores.reduce((a: number, b: number) => a + b, 0) / scores.length).toFixed(4))
-    : 0;
-  const highCount = scores.filter((s: number) => s > 0.7).length;
-  const medCount = scores.filter((s: number) => s >= 0.35 && s <= 0.7).length;
-  const lowCount = scores.filter((s: number) => s < 0.35).length;
-  const lines = [`**Meta-State:** \`${report.meta_state}\``, `**Attention Threshold:** ${report.threshold}`, `**Avg Score:** ${avgScore}`, `**Active Goals:** ${report.goal_count || 0}`, '', '### Distribution', `- High (>0.7): ${highCount}`, `- Medium (0.35-0.7): ${medCount}`, `- Low (<0.35): ${lowCount}`];
-  return [{ type: 'text', text: `## Salience / Attention State\n\n${lines.join('\n')}` }];
-}
-
-async function handleGetAttentionReport(): Promise<TextContent[]> {
-  const service = SalienceService.get_instance();
-  const report = service.getAttentionReport();
-  const scores = report.recent_scores || [];
-  const avgScore = scores.length > 0
-    ? parseFloat((scores.reduce((a: number, b: number) => a + b, 0) / scores.length).toFixed(4))
-    : 0;
-  const highCount = scores.filter((s: number) => s > 0.7).length;
-  const medCount = scores.filter((s: number) => s >= 0.35 && s <= 0.7).length;
-  const lowCount = scores.filter((s: number) => s < 0.35).length;
-  const lines = [`## Attention Report`, '', `**Meta-State:** \`${report.meta_state}\``, `**Threshold:** ${report.threshold}`, `**Avg Score:** ${avgScore}`, '', '### Processing Distribution (last 50)', `- High (>0.7): ${highCount}`, `- Medium (0.35-0.7): ${medCount}`, `- Low (<0.35): ${lowCount}`, '', '*High → full processing. Medium → embedding only. Low → minimal storage, faster decay.*'];
-  return [{ type: 'text', text: lines.join('\n') }];
-}
-
-// ── Motivation handlers ───────────────────────────────────────────
-
-async function handleGetDriveState(): Promise<TextContent[]> {
-  const snapshot = await driveStateService.getDriveState();
-  const lines = [`**Dominant Drive:** \`${snapshot.dominant}\``, '', '| Drive | Level | Strength | Trend |', '|-------|-------|----------|-------|'];
-  for (const [name, drive] of Object.entries(snapshot.drives)) {
-    lines.push(`| ${name} | ${(drive.current * 100).toFixed(0)}% | ${(drive.strength * 100).toFixed(0)}% | ${drive.trend} |`);
-  }
-  return [{ type: 'text', text: `## Homeostatic Drive State\n\n${lines.join('\n')}` }];
-}
-
-async function handleGetSourceTrust(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ source_id: z.string() }).parse(args);
-  const engine = MotivationalEngine.get_instance();
-  const trust = await engine.getSourceTrust(input.source_id);
-  const lines = [`**Source:** \`${trust.sourceId}\``, `**Trust Score:** ${trust.trustScore.toFixed(3)}`, `**Corroborations:** ${trust.corroborationCount}`, `**Contradictions:** ${trust.contradictionCount}`, `**Last Updated:** ${trust.lastUpdated.toISOString()}`];
-  return [{ type: 'text', text: `## Source Trust\n\n${lines.join('\n')}` }];
-}
-
-// ── Decision/Action handlers ──────────────────────────────────────
-
-async function handleGetActionPolicy(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ state_key: z.string() }).parse(args);
-  const service = DecisionActionService.get_instance();
-  const policy = service.getPolicy(input.state_key);
-  if (policy.length === 0) return [{ type: 'text', text: `No policy learned yet for \`${input.state_key}\`.` }];
-  const lines = policy.map((p, i) => `${i + 1}. \`${p.actionId}\` — Q=${p.qValue}, P(select)=${(p.probability * 100).toFixed(1)}%`);
-  return [{ type: 'text', text: `## Action Policy \`${input.state_key}\`\n\n${lines.join('\n')}` }];
-}
-
-// ── Self Model handlers ──────────────────────────────────────────
-
-async function handleGetIdentityKernel(args: unknown): Promise<TextContent[]> {
-  const input = z.object({
-    user_id: z.string().optional(),
-  }).parse(args);
-  const userId = resolveUserId(input.user_id);
-
-  const kernel = await identityKernelService.getIdentityKernel(userId);
-
-  const lines: string[] = [
-    '## Identity Kernel',
-    '',
-    `**Narrative:** ${kernel.narrative}`,
-    '',
-  ];
-
-  if (kernel.insights.length > 0) {
-    lines.push('### Top Insights', '');
-    for (let i = 0; i < kernel.insights.length; i++) {
-      const ins = kernel.insights[i];
-      lines.push(`${i + 1}. **${ins.domain}** (${(ins.confidence * 100).toFixed(0)}% confidence, ${ins.status})`);
-      lines.push(`   ${ins.insight_text}`);
-      lines.push('');
-    }
-  } else {
-    lines.push('*No stable or strengthening insights found.*');
-  }
-
-  return [{ type: 'text', text: lines.join('\n') }];
-}
+// ── State / motivation / self-model handlers (Orchestration — F2.13) ──
+// The get_memory_decay_stats / get_quarantined_memories / get_salience_state /
+// get_attention_report / get_drive_state / get_source_trust /
+// get_action_policy / get_identity_kernel handler bodies moved to
+// services/orchestration/mcp-state-tools-service.ts; the dispatch table
+// delegates to the service functions directly. These re-exports keep the
+// pre-move module surface intact for existing importers and the caller-pinning
+// source guard (the handlers pin the caller inside the service before reading).
+export {
+  handleGetMemoryDecayStats,
+  handleGetQuarantinedMemories,
+  handleGetSalienceState,
+  handleGetAttentionReport,
+  handleGetDriveState,
+  handleGetSourceTrust,
+  handleGetActionPolicy,
+  handleGetIdentityKernel,
+};
 
 /**
  * Self-service identity for wake rituals — pinned to the caller.
