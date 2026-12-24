@@ -22,6 +22,15 @@
 import { get_database } from '../../database/connection.js';
 import { driveStateService } from './orchestration-services.js';
 import { DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
+import { LOCAL_IDENTITY_ID } from '../../kernel/auth/api-key-manager.js';
+import { runWithCaller, type CallerIdentity } from '../../kernel/auth/caller-identity.js';
+import {
+  getMemoryDiagnostics,
+  getUnresolvedThreads,
+  getDailyReflection,
+  getAnomalyReport,
+  getErrorReport,
+} from './read-tools-service.js';
 
 // ── Trigger Taxonomy ─────────────────────────────────────────────────────
 
@@ -572,32 +581,30 @@ export class AutonomousActionPipeline {
     return taskSets[eval_.category] || ['Investigate', 'Fix', 'Verify'];
   }
 
-    private async _fetchKatraTool(tool: string, args: Record<string, unknown>): Promise<string | null> {
+  // F2.3: in-process dispatch — the five read-only tools the pipeline needs
+  // are called directly instead of looping back over MCP HTTP. The old
+  // loopback call resolved as the trusted local machine identity, so the
+  // in-process call runs under that same identity and the handlers'
+  // resolveUserId() sees the identical caller. Unknown tools and failures
+  // return null, as before.
+  private async _fetchKatraTool(tool: string, args: Record<string, unknown>): Promise<string | null> {
     try {
-      const token = process.env.MCP_API_KEY || '';
-      const body = JSON.stringify({
-        jsonrpc: '2.0',
-        id: `pipe-${tool}-${Date.now()}`,
-        method: 'tools/call',
-        params: { name: tool, arguments: args },
+      const caller: CallerIdentity = {
+        user_id: LOCAL_IDENTITY_ID,
+        trusted: true,
+        resolved: true,
+      };
+      const contents = await runWithCaller(caller, async () => {
+        switch (tool) {
+          case 'get_memory_diagnostics': return getMemoryDiagnostics(args);
+          case 'get_unresolved_threads': return getUnresolvedThreads(args);
+          case 'get_daily_reflection': return getDailyReflection(args);
+          case 'get_anomaly_report': return getAnomalyReport(args);
+          case 'get_error_report': return getErrorReport();
+          default: return null;
+        }
       });
-
-      const response = await fetch('http://localhost:3112/mcp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-          'Accept': 'application/json, text/event-stream',
-        },
-        body,
-      });
-
-      const text = await response.text();
-      const match = /data: (\{.*\})/.exec(text);
-      if (!match) return null;
-
-      const data = JSON.parse(match[1]);
-      return data?.result?.content?.[0]?.text ?? null;
+      return contents?.[0]?.text ?? null;
     } catch {
       return null;
     }

@@ -47,6 +47,14 @@ import {
   VectorSearchInput,
 } from './services/memory/memory-search-service.js';
 import {
+  getMemoryDiagnostics,
+  getUnresolvedThreads,
+  getDailyReflection,
+  getAnomalyReport,
+  getErrorReport,
+  GetMemoryDiagnosticsInput,
+} from './services/orchestration/read-tools-service.js';
+import {
   getSemanticMemoryService,
   getCompactionQueueService,
   getMemorySynthesisService,
@@ -374,10 +382,6 @@ const UpdateMissionTaskInput = z.object({
 const DecomposeGoalInput = z.object({
   user_id: z.string().optional().describe('User ID'),
   goal: z.string().min(1).describe('The goal text to decompose into subtasks'),
-});
-
-const GetMemoryDiagnosticsInput = z.object({
-  user_id: z.string().optional(),
 });
 
 const GetBackgroundStatusInput = z.object({});
@@ -1146,20 +1150,22 @@ async function handleGetMemoryDecayStats(args: unknown): Promise<TextContent[]> 
   return [{ type: 'text', text: `## Memory Decay Statistics\n\n${lines.join('\n\n')}` }];
 }
 
-// ── Anomaly Detection handlers ────────────────────────────────────
+// ── Read-only read-tools handlers (Orchestration — F2.3) ───────────
+// The get_anomaly_report / get_error_report / get_memory_diagnostics /
+// get_daily_reflection / get_unresolved_threads handler bodies moved to
+// services/orchestration/read-tools-service.ts; the dispatch table delegates
+// to the service functions directly. These re-exports keep the pre-move
+// module surface intact for existing importers and the caller-pinning source
+// guard (the handlers pin the caller inside the service before reading).
+export {
+  getAnomalyReport as handleGetAnomalyReport,
+  getErrorReport as handleGetErrorReport,
+  getMemoryDiagnostics as handleGetMemoryDiagnostics,
+  getDailyReflection as handleGetDailyReflection,
+  getUnresolvedThreads as handleGetUnresolvedThreads,
+};
 
-async function handleGetAnomalyReport(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ user_id: z.string().optional() }).parse(args);
-  const userId = resolveUserId(input.user_id);
-  const service = AnomalyDetectionService.get_instance();
-  const report = await service.getAnomalyReport(userId);
-  const recentAnomalies = report.recent_anomalies ?? [];
-  const avgZScore = recentAnomalies.length > 0
-    ? recentAnomalies.reduce((sum, a) => sum + a.z_score, 0) / recentAnomalies.length
-    : 0;
-  const lines = [`**Total Ingested:** ${report.total_ingested ?? 0}`, `**Normal:** ${report.normal_count ?? 0}`, `**Suspect:** ${report.suspect_count ?? 0}`, `**Anomalous:** ${report.anomalous_count ?? 0}`, `**Quarantined:** ${report.quarantine_count ?? 0}`, `**Avg Z-Score:** ${avgZScore.toFixed(4)}`];
-  return [{ type: 'text', text: `## Anomaly Detection Report\n\n${lines.join('\n')}` }];
-}
+// ── Anomaly Detection handlers ────────────────────────────────────
 
 async function handleGetQuarantinedMemories(args: unknown): Promise<TextContent[]> {
   const input = z.object({ user_id: z.string().optional() }).parse(args);
@@ -1221,16 +1227,6 @@ async function handleGetSourceTrust(args: unknown): Promise<TextContent[]> {
 }
 
 // ── Decision/Action handlers ──────────────────────────────────────
-
-async function handleGetErrorReport(): Promise<TextContent[]> {
-  const service = DecisionActionService.get_instance();
-  const report = service.getErrorReport();
-  const recentDeltasStr = report.recentDeltas && report.recentDeltas.length > 0
-    ? report.recentDeltas.slice(-5).map((d: number) => d.toFixed(4)).join(', ')
-    : 'none';
-  const lines = [`**Accuracy:** ${(report.accuracy * 100).toFixed(1)}%`, `**Avg TD Error:** ${report.avgTdError}`, `**Surprise Rate:** ${(report.surpriseRate * 100).toFixed(1)}%`, `**Conflicts:** ${report.conflictCount}`, `**Recent TD Errors:** ${recentDeltasStr}`];
-  return [{ type: 'text', text: `## Error Monitor (ACC)\n\n${lines.join('\n')}` }];
-}
 
 async function handleGetActionPolicy(args: unknown): Promise<TextContent[]> {
   const input = z.object({ state_key: z.string() }).parse(args);
@@ -2521,58 +2517,6 @@ async function handleDecomposeGoal(args: unknown): Promise<TextContent[]> {
 
 // ── Diagnostic handlers ────────────────────────────────────────────
 
-async function handleGetMemoryDiagnostics(args: unknown): Promise<TextContent[]> {
-  const input = GetMemoryDiagnosticsInput.parse(args);
-  if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
-
-  const db = get_database();
-  const userId = resolveUserId(input.user_id);
-  const scopeFilter = userId ? await buildScopeFilter(userId) : {};
-
-  const counts: Record<string, number> = {};
-  for (const coll of ['episodic_events', 'semantic_facts', 'agent_journal_auto', 'agent_journal_manual', 'memory_missions', 'agent_state']) {
-    try {
-      counts[coll] = userId
-        ? await db.collection(coll).countDocuments(scopeFilter)
-        : await db.collection(coll).estimatedDocumentCount();
-    } catch { counts[coll] = 0; }
-  }
-
-  const withEmbeddings = userId
-    ? await db.collection('semantic_facts').countDocuments({ ...scopeFilter, embedding: { $exists: true } })
-    : await db.collection('semantic_facts').countDocuments({ embedding: { $exists: true } });
-  const totalFacts = counts['semantic_facts'] || 1;
-  const unprocessed = userId
-    ? await db.collection('episodic_events').countDocuments({ ...scopeFilter, 'metadata.processed': { $ne: true } })
-    : await db.collection('episodic_events').countDocuments({ 'metadata.processed': { $ne: true } });
-  const llmStatus = llmService.getServiceStatus();
-
-  const lines = [
-    '## Memory Diagnostics',
-    '',
-    `### Documents${userId ? ` (user: ${userId})` : ''}`,
-    `| Collection | Count |`,
-    `|------------|-------|`,
-    `| Episodic Events | ${counts['episodic_events']} |`,
-    `| Semantic Facts | ${counts['semantic_facts']} |`,
-    `| Auto Journal | ${counts['agent_journal_auto']} |`,
-    `| Manual Journal | ${counts['agent_journal_manual']} |`,
-    `| Missions | ${counts['memory_missions']} |`,
-    '',
-    `### Status`,
-    `| Metric | Value |`,
-    `|--------|-------|`,
-    `| Unprocessed | ${unprocessed} |`,
-    `| Embeddings | ${withEmbeddings}/${totalFacts} (${((withEmbeddings / totalFacts) * 100).toFixed(1)}%) |`,
-    `| Vector Search | ${embeddingService.isReady ? '✅' : '❌'} |`,
-    '',
-    `### LLM`,
-    ...llmStatus.providers.map((p: string) => `- ${p}: ${llmStatus.available && llmStatus.provider === p ? '🟢 active' : '🟡 registered'}`),
-  ];
-
-  return [{ type: 'text', text: lines.join('\n') }];
-}
-
 async function handleGetBackgroundStatus(_args: unknown): Promise<TextContent[]> {
   if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
 
@@ -3021,30 +2965,6 @@ async function handleConfigureLLM(args: unknown): Promise<TextContent[]> {
   }
 }
 
-async function handleGetDailyReflection(args: unknown): Promise<TextContent[]> {
-  const input = z.object({
-    period_type: z.enum(['daily', 'weekly', 'monthly']).optional().default('daily'),
-    user_id: z.string().optional(),
-  }).parse(args);
-  
-  const store = ReflectionStore.get_instance();
-  const userId = resolveUserId(input.user_id);
-  const journal = await store.getLatestJournal(userId, input.period_type);
-  
-  if (!journal) {
-    return [{ type: 'text', text: `No ${input.period_type} reflection found yet. Sleep consolidation runs automatically — the first reflection will appear after the next scheduled run, or use trigger_reflection to run one manually.` }];
-  }
-
-  const insightLine = journal.philosophical_insight ? `\n**Philosophical Insight:** ${journal.philosophical_insight}` : '';
-  const identityLine = journal.identity_delta ? `\n**Identity Shift:** ${journal.identity_delta}` : '';
-  const threadsLine = journal.unresolved_threads.length > 0 ? `\n**Unresolved Threads:**\n${journal.unresolved_threads.map((t: string) => `- ${t}`).join('\n')}` : '';
-
-  return [{
-    type: 'text',
-    text: `## ${input.period_type.charAt(0).toUpperCase() + input.period_type.slice(1)} Reflection (${journal.period_start?.toISOString().split('T')[0] || 'unknown'})\n\n**Emotional Arc:** ${journal.emotional_arc?.dominant_emotion || 'neutral'} (intensity: ${journal.emotional_arc?.intensity || 0}, trajectory: ${journal.emotional_arc?.trajectory || 'stable'})\n\n${journal.narrative}${insightLine}${identityLine}${threadsLine}`,
-  }];
-}
-
 async function handleGetEmotionalContext(args: unknown): Promise<TextContent[]> {
   const input = z.object({
     entity_name: z.string(),
@@ -3297,23 +3217,6 @@ async function handleGetPhilosophicalInsights(args: unknown): Promise<TextConten
   return [{
     type: 'text',
     text: `## Philosophical Insights (${insights.length})\n\n${lines.join('\n')}`,
-  }];
-}
-
-async function handleGetUnresolvedThreads(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ user_id: z.string().optional() }).parse(args);
-  
-  const store = ReflectionStore.get_instance();
-  const userId = resolveUserId(input.user_id);
-  const threads = await store.getUnresolvedThreads(userId);
-  
-  if (threads.length === 0) {
-    return [{ type: 'text', text: 'No unresolved threads. All questions and tensions from recent periods have been resolved or have not yet emerged.' }];
-  }
-
-  return [{
-    type: 'text',
-    text: `## Unresolved Threads (${threads.length})\n\n${threads.map((t: string, i: number) => `${i + 1}. ${t}`).join('\n')}`,
   }];
 }
 
@@ -3798,7 +3701,7 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
         case 'create_mission': result = await handleCreateMission(args); break;
       case 'update_mission_task': result = await handleUpdateMissionTask(args); break;
       case 'decompose_goal': result = await handleDecomposeGoal(args); break;
-      case 'get_memory_diagnostics': result = await handleGetMemoryDiagnostics(args); break;
+      case 'get_memory_diagnostics': result = await getMemoryDiagnostics(args); break;
         case 'get_background_status': result = await handleGetBackgroundStatus(args); break;
         case 'get_health': result = await handleGetHealth(); break;
         case 'explore_graph': result = await handleExploreGraph(args); break;
@@ -3811,24 +3714,24 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
         case 'set_memory_scope': result = await handleSetMemoryScope(args); break;
         case 'get_llm_config': result = await handleGetLLMConfig(); break;
         case 'configure_llm': result = await handleConfigureLLM(args); break;
-        case 'get_daily_reflection': result = await handleGetDailyReflection(args); break;
+        case 'get_daily_reflection': result = await getDailyReflection(args); break;
         case 'get_emotional_context': result = await handleGetEmotionalContext(args); break;
         case 'get_affect_state': result = await handleGetAffectState(args); break;
         case 'record_feeling': result = await handleRecordFeeling(args); break;
         case 'search_by_feeling': result = await handleSearchByFeeling(args); break;
         case 'get_philosophical_insights': result = await handleGetPhilosophicalInsights(args); break;
-        case 'get_unresolved_threads': result = await handleGetUnresolvedThreads(args); break;
+        case 'get_unresolved_threads': result = await getUnresolvedThreads(args); break;
         case 'resolve_thread': result = await handleResolveThread(args); break;
         case 'get_reflection_arc': result = await handleGetReflectionArc(args); break;
         case 'trigger_reflection': result = await handleTriggerReflection(args); break;
         case 'get_memory_decay_stats': result = await handleGetMemoryDecayStats(args); break;
-        case 'get_anomaly_report': result = await handleGetAnomalyReport(args); break;
+        case 'get_anomaly_report': result = await getAnomalyReport(args); break;
         case 'get_quarantined_memories': result = await handleGetQuarantinedMemories(args); break;
         case 'get_salience_state': result = await handleGetSalienceState(); break;
         case 'get_attention_report': result = await handleGetAttentionReport(); break;
         case 'get_drive_state': result = await handleGetDriveState(); break;
         case 'get_source_trust': result = await handleGetSourceTrust(args); break;
-        case 'get_error_report': result = await handleGetErrorReport(); break;
+        case 'get_error_report': result = await getErrorReport(); break;
         case 'get_action_policy': result = await handleGetActionPolicy(args); break;
         case 'get_identity_kernel': result = await handleGetIdentityKernel(args); break;
         case 'get_my_identity': result = await handleGetMyIdentity(args); break;
