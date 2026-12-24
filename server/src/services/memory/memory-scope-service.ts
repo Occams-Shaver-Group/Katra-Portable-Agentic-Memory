@@ -9,6 +9,7 @@
 
 import { get_database } from '../../database/connection.js';
 import { getTenantContext } from '../../database/tenant-context.js';
+import { DEFAULT_USER_ID } from '../../kernel/config/defaults.js';
 
 /**
  * System-wide default user id. Used as the fallback for both store and search
@@ -18,7 +19,8 @@ import { getTenantContext } from '../../database/tenant-context.js';
 // F3 (identity separation): the legacy pre-separation default user id was
 // migrated to 'katra' — deployments override via KATRA_USER_ID
 // (docker-compose sets katra). Deployment notes live in the git-ignored private/ folder.
-export const DEFAULT_USER_ID = process.env.KATRA_USER_ID || 'katra';
+// Owned by the kernel so the identity layer can share it without depending on services.
+export { DEFAULT_USER_ID } from '../../kernel/config/defaults.js';
 
 export interface MemoryScopeConfig {
   mode: 'personal' | 'shared' | 'hybrid';
