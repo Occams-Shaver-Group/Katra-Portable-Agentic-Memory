@@ -127,9 +127,8 @@ describe('source assertions — thin route adapter (F2.8)', () => {
     expect(routesSource).toContain("from '../services/orchestration/memory-routes-service.js'");
     expect(routesSource).toContain('export const create_memory_routes');
     expect(routesSource).toContain("router.use('*'");
-    expect(routesSource).toContain('validateKatraKey(tokenToValidate)');
-    expect(routesSource).toContain('resolveCallerFromHono(c)');
-    expect(routesSource).toContain('runWithCaller(caller, () => next())');
+    expect(routesSource).toContain("from '../middleware/katra-auth.js'");
+    expect(routesSource).toContain('createKatraAuthMiddleware(');
   });
 
   it('the route keeps all 25 literal route registrations', () => {

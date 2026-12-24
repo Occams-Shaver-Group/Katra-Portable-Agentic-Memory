@@ -11,9 +11,7 @@
  */
 
 import { Hono, type Context } from 'hono';
-import { validateKatraKey } from '../utils/api-key-manager.js';
-import { runWithCaller } from '../utils/caller-identity.js';
-import { resolveCallerFromHono } from '../middleware/caller-auth.js';
+import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 import { create_rate_limiter } from '../middleware/rate-limit.js';
 import {
   getAllReflectionNodes,
@@ -33,23 +31,7 @@ export const create_reflection_routes = (): Hono => {
 
   // Auth middleware + rate limiting
   router.use('*', create_rate_limiter({ keyPrefix: 'reflection', max: 60, windowMs: 60_000 }));
-  router.use('*', async (c, next) => {
-    const authHeader = c.req.header('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-    const queryToken = c.req.query('token') ?? undefined;
-    const tokenToValidate = token || queryToken || '';
-    if (validateKatraKey(tokenToValidate)) {
-      return next();
-    }
-    // F2: also accept callers whose identity was resolved by the app-level
-    // middleware (loopback → trusted; client_keys-mapped keys; legacy env
-    // keys) so each machine can read its own journals with its own key.
-    const caller = await resolveCallerFromHono(c);
-    if (caller) {
-      return runWithCaller(caller, () => next());
-    }
-    return c.json({ error: 'Unauthorized', message: 'API key required' }, 401);
-  });
+  router.use('*', createKatraAuthMiddleware());
 
   /**
    * GET /api/v1/reflection/journal

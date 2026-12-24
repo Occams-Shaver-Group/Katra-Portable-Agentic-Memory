@@ -10,7 +10,7 @@ import { s3_asset_service } from '../kernel/storage/s3-asset-service.js';
 import { insert_asset_upload_event } from '../kernel/storage/asset-memory-service.js';
 import { v4 as uuidv4 } from 'uuid';
 import { generateContentHash } from '../kernel/util/content-hash-utils.js';
-import { validateKatraKey } from '../utils/api-key-manager.js';
+import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 import { createAssetUploadUrl } from '../services/orchestration/asset-routes-service.js';
 
 /**
@@ -19,17 +19,8 @@ import { createAssetUploadUrl } from '../services/orchestration/asset-routes-ser
 export function create_assets_routes(): Hono {
     const router = new Hono();
 
-    // Auth middleware — require valid API key
-    router.use('*', async (c, next) => {
-        const authHeader = c.req.header('Authorization') ?? '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-        const queryToken = c.req.query('token') ?? '';
-        const tokenToValidate = token || queryToken;
-        if (!validateKatraKey(tokenToValidate)) {
-            return c.json({ error: 'Unauthorized', message: 'API key required' }, 401);
-        }
-        return next();
-    });
+    // Auth middleware — require valid API key (admin key only, no resolved-caller fallback)
+    router.use('*', createKatraAuthMiddleware({ acceptResolvedCaller: false }));
 
     /**
      * POST /upload-url - Get signed URL for direct browser upload
