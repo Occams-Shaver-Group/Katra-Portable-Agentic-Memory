@@ -203,6 +203,28 @@ Start with { and end with }. Nothing before or after.`;
       .limit(limit)
       .toArray() as unknown as Promise<MemoryEdge[]>;
   }
+
+  /**
+   * Return the most recent semantic facts for a user, for graph backfill.
+   */
+  public async getSemanticFactsForGraphBuild(
+    userId: string,
+    limit: number = 100
+  ): Promise<Array<Record<string, any>>> {
+    assertUserId(userId);
+    return this.db.collection('semantic_facts')
+      .find({ user_id: userId })
+      .sort({ created_at: -1, timestamp: -1 })
+      .limit(limit)
+      .toArray();
+  }
+
+  /**
+   * Count all memory_nodes documents across users (global graph size probe).
+   */
+  public async countMemoryNodes(): Promise<number> {
+    return this.db.collection('memory_nodes').countDocuments();
+  }
 }
 
 /**

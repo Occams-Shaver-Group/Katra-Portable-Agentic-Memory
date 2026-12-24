@@ -8,7 +8,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { getCompactionQueueService, getSemanticMemoryService, getMemorySynthesisService } from '../services/integration/knowledge-graph-factory.js';
-import { get_database } from '../database/connection.js';
 import { getCaller } from '../utils/caller-identity.js';
 
 /**
@@ -229,15 +228,10 @@ export function create_knowledge_graph_routes(): Hono {
         }, 429);
       }
 
-      const db = get_database();
       const sms = getSemanticMemoryService();
 
       // Scope the query to the authenticated user's facts only.
-      const facts = await db.collection('semantic_facts')
-        .find({ user_id: userId })
-        .sort({ created_at: -1, timestamp: -1 })
-        .limit(100)
-        .toArray();
+      const facts = await sms.getSemanticFactsForGraphBuild(userId, 100);
 
       if (facts.length === 0) {
         return c.json({ success: false, error: 'No semantic facts found to process' });
@@ -253,9 +247,9 @@ export function create_knowledge_graph_routes(): Hono {
         }
 
         try {
-          const beforeNodes = await db.collection('memory_nodes').countDocuments();
+          const beforeNodes = await sms.countMemoryNodes();
           await sms.compactEpisodicToGraph(userId, fact._id?.toString() || fact.id || 'backfill', content);
-          const afterNodes = await db.collection('memory_nodes').countDocuments();
+          const afterNodes = await sms.countMemoryNodes();
           results.triplets_extracted += Math.max(0, afterNodes - beforeNodes);
           results.processed++;
         } catch (err) {
