@@ -65,18 +65,6 @@
   ],
   "violations": [
     {
-      "from": "src/database/index-management.ts",
-      "to": "src/services/processing/self-model-collections.ts",
-      "fromArea": "database",
-      "toArea": "processing"
-    },
-    {
-      "from": "src/database/migrations.ts",
-      "to": "src/services/processing/self-model-service.ts",
-      "fromArea": "database",
-      "toArea": "processing"
-    },
-    {
       "from": "src/middleware/caller-auth.ts",
       "to": "src/services/integration/tenant-service.ts",
       "fromArea": "middleware",
