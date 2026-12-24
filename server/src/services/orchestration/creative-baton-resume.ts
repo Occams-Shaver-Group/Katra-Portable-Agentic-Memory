@@ -36,13 +36,13 @@
  */
 import type { Db } from 'mongodb';
 import { COLLECTIONS } from '../mission-cognition/collections.js';
-import { CREATIVE_BATON_COLLECTIONS } from './creative-baton-collections.js';
+import { CREATIVE_BATON_COLLECTIONS } from '../processing/creative-baton-collections.js';
 import {
   CREATIVE_BATON_VERSION,
   verifyStoredBaton,
   type CreativeBaton,
-} from './creative-baton-compiler.js';
-import { ADAPTER_WORK_ITEM_TRIGGER } from './imagination-outcome-service.js';
+} from '../processing/creative-baton-compiler.js';
+import { ADAPTER_WORK_ITEM_TRIGGER } from '../processing/imagination-outcome-service.js';
 
 /** How many stored rows one resume may look at (the newest first). */
 export const MAX_BATON_ROWS = 10;
