@@ -18,9 +18,8 @@ import {
 import { llmService } from '../infrastructure/llm-service.js';
 import type { Db, Collection } from 'mongodb';
 import { ValenceTagger } from '../../kernel/affect/valence-tagger.js';
-import { affectEngine, stimulusFromContent } from '../processing/affect-engine.js';
-import { pinAffect } from '../integration/agmt-affect-client.js';
 import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
+import { getMemoryIngestHooks } from './memory-ingest-hooks.js';
 import { propositionOf, type Proposition } from './proposition-key.js';
 import { episodicPropositionFilter, buildEpisodicMergeUpdate } from './proposition-merge.js';
 
@@ -316,14 +315,12 @@ export class EpisodicEventManager {
     // document, so the event carries the same signature that gets pinned. When the engine is off (or
     // this identity is not allowlisted) every call returns immediately and nothing is added.
     let affectSnapshot = null;
+    const ingestHooks = getMemoryIngestHooks();
     try {
-      const stimulus = stimulusFromContent(
-        typeof eventData.content === 'string'
-          ? eventData.content
-          : String(eventData.content?.message || ''));
-      affectSnapshot = stimulus
-        ? await affectEngine.observe(eventData.user_id, stimulus)
-        : await affectEngine.getState(eventData.user_id);
+      const content = typeof eventData.content === 'string'
+        ? eventData.content
+        : String(eventData.content?.message || '');
+      affectSnapshot = await ingestHooks.observeAffect(eventData.user_id, content);
     } catch (error: any) {
       console.warn('[AffectEngine] observation failed (event unaffected):', error?.message);
     }
@@ -389,12 +386,12 @@ export class EpisodicEventManager {
       // memory write must never wait for, or fail because of, the wave lane.
       if (affectSnapshot?.enabled) {
         // AFFECT-6: a pin records a STATE, not a write — skip it when nothing moved.
-        const pinDecision = affectEngine.shouldPin(affectSnapshot);
+        const pinDecision = ingestHooks.shouldPin(affectSnapshot);
         if (pinDecision.pin) {
-          void pinAffect(`katra:${insertResult.id}`, affectEngine.signatureFor(affectSnapshot),
+          void ingestHooks.pinAffect(`katra:${insertResult.id}`, ingestHooks.signatureFor(affectSnapshot),
             { user_id: eventData.user_id, shared_id: eventData.shared_id })
             .then(result => {
-              if (result.ok) affectEngine.markPinned(affectSnapshot);
+              if (result.ok) ingestHooks.markPinned(affectSnapshot);
               else if (result.code !== 'disabled') {
                 console.warn(`[affect-pin] ${insertResult.id}: ${result.code} ${result.detail || ''}`.trim());
               }
@@ -875,9 +872,8 @@ export class EpisodicEventManager {
         
         console.log(`🚀 Event-driven processing triggered for ${eventIdsToProcess.length} new events`);
         
-        // Import and trigger background processor
-        const { backgroundProcessor } = await import('../processing/background-processor.js');
-        backgroundProcessor.processUnprocessedEvents();
+        // Ask the ingest-hooks port to trigger background processing
+        getMemoryIngestHooks().triggerBackgroundProcessing();
         
       } catch (error) {
         console.error('❌ Event-driven processing trigger failed:', error);
