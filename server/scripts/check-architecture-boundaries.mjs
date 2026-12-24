@@ -71,6 +71,19 @@ const FORBIDDEN = [
     'other',
     ...SERVICE_AREAS,
   ].map((area) => ['kernel', area]),
+  // composition is the ONLY area that may import across blocks; blocks and
+  // supporting layers must never import it. The entrypoints (index.ts,
+  // mcp-server.ts) are the only callers of the composition root.
+  ...[
+    'database',
+    'utils',
+    'middleware',
+    'routes',
+    'types',
+    'skills',
+    'other',
+    ...SERVICE_AREAS,
+  ].map((area) => [area, 'composition']),
 ];
 
 const FORBIDDEN_SET = new Set(FORBIDDEN.map(([a, b]) => `${a}->${b}`));

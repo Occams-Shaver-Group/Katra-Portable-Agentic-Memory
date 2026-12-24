@@ -33,9 +33,10 @@ import {
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
-import { connect_to_mongodb, get_database, is_database_connected } from './database/connection.js';
+import { get_database, is_database_connected } from './database/connection.js';
 import { getAgentIdentityName, getAgentIdentity } from './services/infrastructure/agent-identity.js';
-import { get_redis_client, is_redis_healthy } from './database/redis-connection.js';
+import { is_redis_healthy } from './database/redis-connection.js';
+import { bootstrapKernel } from './composition/bootstrap.js';
 import { working_memory_service } from './services/memory/working-memory-service.js';
 import {
   getSemanticMemoryService,
@@ -53,7 +54,7 @@ import { vectorIndexService } from './services/memory/vector-index-service.js';
 import { llmService, get_llm_config_from_db, save_llm_config_to_db } from './services/infrastructure/llm-service.js';
 import { getEpisodicEventManager } from './services/memory/episodic-event-manager.js';
 import { stableContentHash } from './services/infrastructure/content-hash-utils.js';
-import { ensureApiKeys, logGeneratedKeys, validateMcpKey, isMcpAuthConfigured, validateKatraKey, isKatraAuthConfigured, resolveCallerIdentity, ensureClientKeys, extractPresentedKey, hashApiKey } from './utils/api-key-manager.js';
+import { validateMcpKey, isMcpAuthConfigured, validateKatraKey, isKatraAuthConfigured, resolveCallerIdentity, extractPresentedKey, hashApiKey } from './utils/api-key-manager.js';
 import { runWithCaller, getCaller, type CallerIdentity } from './utils/caller-identity.js';
 import { ReflectionStore } from './services/infrastructure/reflection-store.js';
 import { MemoryIntegrityService } from './services/infrastructure/memory-integrity.js';
@@ -228,46 +229,20 @@ async function initializeServices(): Promise<void> {
   const identityName = await getAgentIdentityName();
   console.error(`🔧 Initializing ${identityName} MCP Server v3.0...`);
 
+  // Shared composition-root boot: MongoDB (+ migrations / index providers),
+  // API keys / client keys / memory-scope pin, identity, Redis, DB LLM config
+  // and embedding warm-up. Idempotent — when the REST entrypoint already
+  // booted in this process this returns the cached result.
   try {
-    await connect_to_mongodb();
-    console.error('  ✅ MongoDB connected');
-
-    // Ensure API keys are available (generate + persist if missing).
-    // validateMcpKey() is now the authoritative validator; process.env is updated
-    // only when plaintext is available (env-var source or fresh generation).
-    const { mcpApiKey, katraApiKey, generated: keysGenerated } = await ensureApiKeys();
-    if (mcpApiKey) process.env.MCP_API_KEY = mcpApiKey;
-    if (katraApiKey) process.env.ADMIN_API_KEY = katraApiKey;
-    if (keysGenerated) {
-      logGeneratedKeys(mcpApiKey, katraApiKey);
-    } else {
+    const boot = await bootstrapKernel();
+    console.error(boot.mongoConnected ? '  ✅ MongoDB connected' : '  ⚠️ MongoDB connection failed — service limited');
+    if (!boot.keysGenerated) {
       console.error(`🔐 MCP authentication ENABLED (via stored key hash)`);
     }
-    // F1: provision client_keys (local identity → legacy key hash;
-    // KATRA_EXTRA_IDENTITIES → freshly generated once). Idempotent; hashes
-    // only in the DB.
-    await ensureClientKeys();
+    console.error(boot.redisConnected ? '  ✅ Redis connected' : '  ⚠️ Redis connection failed — caching limited');
+    console.error(boot.embeddingsReady ? '  ✅ Embedding service ready' : '  ⚠️ Embedding service unavailable — keyword search only');
   } catch (e) {
-    console.error('  ⚠️ MongoDB connection failed — service limited');
-  }
-
-  try {
-    await get_redis_client();
-    console.error('  ✅ Redis connected');
-  } catch (e) {
-    console.error('  ⚠️ Redis connection failed — caching limited');
-  }
-
-  // Pre-warm embedding model (lazy init, non-blocking)
-  try {
-    const ready = await embeddingService.encode('Embedding model warmup — initializing vector search');
-    if (ready && embeddingService.isReady) {
-      console.error('  ✅ Embedding service ready');
-    } else {
-      console.error('  ⚠️ Embedding service unavailable — keyword search only');
-    }
-  } catch {
-    console.error('  ⚠️ Embedding service unavailable (Alpine/musl?) — keyword search only');
+    console.error('  ⚠️ Bootstrap failed — service limited');
   }
 
   console.error(`✅ MCP Memory Server ready (v3.0 — ${identityName} Cognitive Memory)`);

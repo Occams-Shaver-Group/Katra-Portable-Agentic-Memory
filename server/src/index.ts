@@ -12,15 +12,8 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 
-import { connect_to_mongodb, is_database_connected, get_pool_health, get_client } from './database/connection.js';
-import { close_redis_connection, is_redis_healthy } from './database/redis-connection.js';
-import { llmService } from './services/infrastructure/llm-service.js';
-import { get_llm_config_from_db } from './services/infrastructure/llm-service.js';
-import { embeddingService } from './services/infrastructure/embedding-service.js';
-import { BackgroundProcessor } from './services/processing/background-processor.js';
-import { SleepConsolidationService } from './services/processing/sleep-consolidation-service.js';
-import { AutonomousExecutive } from './services/processing/autonomous-executive.js';
-import { SelfModelService } from './services/processing/self-model-service.js';
+// Composition root: kernel boot, scheduler lifecycle and shutdown.
+import { startRuntime } from './composition/runtime.js';
 
 // Routes
 import { create_memory_routes } from './routes/memory-routes.js';
@@ -41,11 +34,12 @@ import { createImaginationDashboardRoutes } from './routes/imagination-dashboard
 import { startMcpServer } from './mcp-server.js';
 import { isMultiTenant } from './database/tenant-context.js';
 import { initTenantSystem } from './services/integration/tenant-service.js';
-import { ensureApiKeys, ensureClientKeys, logGeneratedKeys } from './utils/api-key-manager.js';
-import { ensureMemoryScopePrivateVisibleIds } from './services/memory/write-scope-policy.js';
 import { createCallerAuthMiddleware } from './middleware/caller-auth.js';
-import { getAgentIdentityName } from './services/infrastructure/agent-identity.js';
-import { registerLoop, startRegisteredLoops, stopRegisteredLoops } from './kernel/scheduler/registry.js';
+
+// Loop registration and the registry start/stop exports now live in the
+// composition root; re-exported here for compatibility with callers that
+// imported them from the entrypoint.
+export { registerDefaultLoops, startRegisteredLoops, stopRegisteredLoops } from './composition/runtime.js';
 
 dotenv.config();
 
@@ -53,125 +47,21 @@ const PORT = parseInt(process.env.PORT || '9002');
 const MCP_PORT = parseInt(process.env.MCP_PORT || '3100');
 const HOST = process.env.HOST || '0.0.0.0';
 
-function isDisableFlagSet(name: string): boolean {
-  const value = process.env[name];
-  return value === '1' || value === 'true';
-}
-
-export function registerDefaultLoops(): void {
-  const bgProcessor = BackgroundProcessor.get_instance();
-  const sleepService = SleepConsolidationService.get_instance();
-  const executive = AutonomousExecutive.get_instance();
-
-  registerLoop({
-    name: 'background-processor',
-    // Existing flag semantics: only the exact string 'true' disabled it.
-    enabled: () => process.env.KATRA_DISABLE_BACKGROUND_PROCESSOR !== 'true',
-    start: async () => {
-      // Restore ACC state from database before starting processing
-      try {
-        const { DecisionActionService } = await import('./services/processing/decision-action-service.js');
-        await DecisionActionService.get_instance().restoreFromDB();
-      } catch { /* non-critical */ }
-      bgProcessor.start(30000); // 30 second interval
-    },
-    stop: () => bgProcessor.stop(),
-  });
-
-  registerLoop({
-    name: 'sleep-consolidation',
-    enabled: () => !isDisableFlagSet('KATRA_DISABLE_SLEEP_CONSOLIDATION'),
-    start: () => {
-      sleepService.schedule({
-        daily:  { hour: 2, minute: 0 },            // 2:00 AM daily
-        weekly: { dayOfWeek: 0, hour: 3, minute: 0 },  // Sunday 3:00 AM
-        monthly:{ dayOfMonth: 1, hour: 4, minute: 0 }, // 1st of month 4:00 AM
-      });
-    },
-    stop: () => sleepService.stop(),
-  });
-
-  registerLoop({
-    name: 'autonomous-executive',
-    enabled: () => !isDisableFlagSet('KATRA_DISABLE_AUTONOMOUS_EXECUTIVE'),
-    start: () => executive.start(),
-    stop: () => executive.stop(),
-  });
-}
-
 async function main() {
-  // Connect to MongoDB with retry (handles Pi5 cold-start race where
-  // Mongo auth takes longer than docker-compose healthcheck allows)
-  const maxRetries = 5;
-  let mongoOk = false;
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    await connect_to_mongodb();
-    if (is_database_connected()) { mongoOk = true; break; }
-    if (attempt < maxRetries) {
-      const delay = attempt * 2000;
-      console.log(`  MongoDB not ready (attempt ${attempt}/${maxRetries}), retrying in ${delay / 1000}s...`);
-      await new Promise(r => setTimeout(r, delay));
-    }
-  }
-  console.log(`  MongoDB: ${mongoOk ? '✅ connected' : '⚠️ offline mode'}`);
+  // Shared boot: MongoDB (+ migrations / index providers), keys, identity,
+  // Redis, LLM config, embeddings, and the default scheduler loops started
+  // through the kernel registry.
+  const runtime = await startRuntime({ mongoRetries: 5 });
+  const { bootstrap, loopStatus } = runtime;
+
+  console.log(`  MongoDB: ${bootstrap.mongoConnected ? '✅ connected' : '⚠️ offline mode'}`);
 
   // The banner asks the memory who it is — printed after the connection
   // so the stored identity name is available.
-  const identityName = await getAgentIdentityName();
   console.log('═══════════════════════════════════════════');
-  console.log(`  ${identityName} — Cognitive Memory as a Service`);
+  console.log(`  ${bootstrap.identityName} — Cognitive Memory as a Service`);
   console.log('═══════════════════════════════════════════');
 
-  // Ensure API keys are available (generate + persist if missing).
-  // validateKatraKey() / validateMcpKey() are now the authoritative validators;
-  // process.env is updated only when we have plaintext (env-var or fresh generation).
-  const { mcpApiKey, katraApiKey, generated: keysGenerated } = await ensureApiKeys();
-  if (mcpApiKey) process.env.MCP_API_KEY = mcpApiKey;
-  if (katraApiKey) process.env.KATRA_API_KEY = katraApiKey;
-  if (keysGenerated) {
-    logGeneratedKeys(mcpApiKey, katraApiKey);
-  }
-  // F1: provision system_settings.client_keys (local identity → legacy key
-  // hash; KATRA_EXTRA_IDENTITIES → freshly generated once, printed once).
-  // Idempotent.
-  await ensureClientKeys();
-
-  // F2: pin memory_scope.hybrid_visible_user_ids to [] (idempotent, only
-  // when the key exists) — hybrid reads stay caller-private + my-team only.
-  await ensureMemoryScopePrivateVisibleIds();
-
-  // Initialize Redis (non-blocking — services degrade gracefully)
-  console.log(`  Redis: connecting...`);
-
-  // Initialize LLM service (non-blocking — validates providers async)
-  console.log(`  LLM: ${llmService.isServiceAvailable() ? '✅ available' : '⏳ initializing...'}`);
-
-  // Check DB for LLM config (overrides env vars if present)
-  const dbLLMConfig = await get_llm_config_from_db();
-  if (dbLLMConfig) {
-    console.log('  LLM: config found in database, applying...');
-    llmService.apply_config(dbLLMConfig);
-  }
-
-  // Pre-warm embedding service (lazy load the ONNX model)
-  // Must happen before REST API starts so health check shows correct status
-  try {
-    const vec = await embeddingService.encode('Embedding model warmup — initializing vector search');
-    if (vec && embeddingService.isReady) {
-      console.log('  Embeddings: ✅ available');
-    } else {
-      console.log('  Embeddings: ⚠️ unavailable (model failed to load)');
-    }
-  } catch {
-    console.log('  Embeddings: ⚠️ unavailable (keyword search only)');
-  }
-
-  // Start kernel-owned scheduled loops (background processor, sleep
-  // consolidation, autonomous executive). Mission trigger sweep is still
-  // started inside BackgroundProcessor. KATRA_DISABLE_SCHEDULERS is the
-  // global kill switch; each loop also honours its own disable flag.
-  registerDefaultLoops();
-  const loopStatus = await startRegisteredLoops();
   if (!loopStatus['background-processor'] && process.env.KATRA_DISABLE_BACKGROUND_PROCESSOR === 'true') {
     console.log('⏸️ Background processor disabled via KATRA_DISABLE_BACKGROUND_PROCESSOR=true');
   }
@@ -245,34 +135,14 @@ async function main() {
     console.log('\n  Ready for agent connections.\n');
   });
 
-  // Start MCP server (in-process, separate HTTP server)
-  startMcpServer(MCP_PORT, HOST);
+  // Start MCP server (in-process, separate HTTP server) — awaited so a
+  // startup failure surfaces.
+  await startMcpServer(MCP_PORT, HOST);
 
   // Graceful shutdown
   const shutdown = async (signal: string) => {
     console.log(`\n${signal} received, shutting down...`);
-    await stopRegisteredLoops();
-    // ITER-4: procedural observations are batched before they reach the store,
-    // so land the pending ones before the process goes away. The flush never
-    // rejects and reports what did not make it, so a failed shutdown flush is
-    // surfaced instead of looking like a clean exit. (A failed flush re-arms
-    // the debounce, but the process is about to exit — reporting is what is
-    // left to do.)
-    try {
-      const flushed = await SelfModelService.get_instance().flushProceduralPatterns();
-      if (flushed.patterns_written > 0) {
-        console.log(`  Persisted ${flushed.patterns_written} pending procedural pattern(s)`);
-      }
-      if (flushed.errors.length > 0) {
-        console.warn(
-          `  ⚠️ ${flushed.errors.length} procedural pattern(s) could not be persisted before shutdown:`,
-          flushed.errors,
-        );
-      }
-    } catch (error) {
-      console.error('  ⚠️ Could not flush procedural patterns on shutdown:', error);
-    }
-    await close_redis_connection();
+    await runtime.shutdown();
     process.exit(0);
   };
 
