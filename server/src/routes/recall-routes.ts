@@ -2,8 +2,22 @@ import { Hono } from 'hono';
 import { queryOrchestrationService } from '../services/infrastructure/query-orchestration-service.js';
 import { contextSynthesisService } from '../services/processing/context-synthesis-service.js';
 import { escape_regex } from '../utils/regex-escape.js';
+import { getCaller } from '../utils/caller-identity.js';
 import { z } from 'zod';
-import { DEFAULT_USER_ID } from '../services/memory/memory-scope-service.js';
+
+/**
+ * Resolve the user_id a recall request is allowed to read.
+ * Untrusted callers are pinned to their own identity; trusted callers
+ * (loopback / admin key) may target another user when they supply a non-empty
+ * requested id.
+ */
+export function resolveRecallUserId(requested?: unknown): string {
+  const caller = getCaller();
+  if (caller.trusted && typeof requested === 'string' && requested.trim().length > 0) {
+    return requested.trim();
+  }
+  return caller.user_id;
+}
 
 // Request validation schemas
 const RecallRequestSchema = z.object({
@@ -61,7 +75,7 @@ export const create_recall_routes = (): Hono => {
     try {
       const body = await c.req.json();
       const { query, sessionId } = body;
-      const userId = DEFAULT_USER_ID;
+      const userId = resolveRecallUserId(body.userId ?? body.user_id);
       
       if (!query || typeof query !== 'string') {
         return c.json({
@@ -171,6 +185,9 @@ export const create_recall_routes = (): Hono => {
 
       const { informationNeed, context = {}, template = 'default', maxTokens, includeMetadata = true, relevanceThreshold } = validation.data;
 
+      // Pin the resolved caller identity onto the query context
+      context.userId = resolveRecallUserId(context.userId);
+
       // Step 1: Build query plan
       const queryPlan = await queryOrchestrationService.buildQueryPlan(informationNeed, context);
 
@@ -252,7 +269,7 @@ export const create_recall_routes = (): Hono => {
       // Build session-focused context — include userId for scoping
       const context = {
         sessionId,
-        userId: queryParams.userId || DEFAULT_USER_ID,
+        userId: resolveRecallUserId(queryParams.userId ?? queryParams.user_id),
         timeRange,
         eventTypes
       };
@@ -325,7 +342,7 @@ export const create_recall_routes = (): Hono => {
       // Build entity-focused context — include userId for scoping
       const context = {
         entityId: nodeId,
-        userId: queryParams.userId || DEFAULT_USER_ID,
+        userId: resolveRecallUserId(queryParams.userId ?? queryParams.user_id),
         maxDepth,
         relationshipTypes,
         entityType: 'any' // Could be enhanced to detect entity type
@@ -384,12 +401,12 @@ export const create_recall_routes = (): Hono => {
 
       const { query, searchTypes = ['episodic', 'semantic', 'knowledge_graph', 'asset'], limit = 50, template = 'default' } = validation.data;
 
-      // Build search-focused context with server-scoped userId
+      // Build search-focused context with caller-scoped userId
       const context = {
         searchTypes,
         limit,
         searchMode: 'semantic',
-        userId: DEFAULT_USER_ID
+        userId: resolveRecallUserId(validation.data.userId ?? validation.data.user_id)
       };
 
       const informationNeed = `Search for: ${query}`;
@@ -442,7 +459,7 @@ export const create_recall_routes = (): Hono => {
       const queryParams = c.req.query();
       
       const validation = TimelineRecallSchema.safeParse({
-        userId: DEFAULT_USER_ID,
+        userId: resolveRecallUserId(queryParams.userId ?? queryParams.user_id),
         sessionId: queryParams.sessionId,
         startDate: queryParams.startDate,
         endDate: queryParams.endDate,

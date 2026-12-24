@@ -12,6 +12,27 @@
 
 import { Db } from 'mongodb';
 import { assertVaultCollectionAllowed } from '../vault/denylist.js';
+import { buildScopeFilter } from './memory-scope-service.js';
+
+/** Resolve the scope user id defensively; undefined makes buildScopeFilter fall back to the default user. */
+function scopeUserId(userId: unknown): string | undefined {
+  return typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
+}
+
+/**
+ * Merge a read-scope filter into a query without clobbering an existing $or.
+ * Hybrid scope filters carry their own $or, so two $or keys must be combined
+ * with $and instead of a shallow spread.
+ */
+function mergeScopeFilter(
+  base: Record<string, unknown>,
+  scopeFilter: Record<string, unknown>
+): Record<string, unknown> {
+  if ('$or' in scopeFilter && '$or' in base) {
+    return { $and: [base, scopeFilter] };
+  }
+  return Object.assign({}, base, scopeFilter);
+}
 
 export class MemorySynthesisService {
   private db: Db;
@@ -25,13 +46,15 @@ export class MemorySynthesisService {
    * Returns a formatted string ready for LLM prompt injection, or empty
    * string if no relevant graph data exists.
    */
-  public async getGraphContextAsString(detectedKeywords: string[]): Promise<string> {
+  public async getGraphContextAsString(detectedKeywords: string[], userId: string): Promise<string> {
     if (detectedKeywords.length === 0) return '';
 
     // Guard: graph node/edge documents are formatted into context injected
     // into the LLM system prompt — denylisted collections must never be read.
     assertVaultCollectionAllowed('memory_nodes', 'memory-synthesis-service:getGraphContextAsString');
     assertVaultCollectionAllowed('memory_edges', 'memory-synthesis-service:getGraphContextAsString');
+
+    const scopeFilter = await buildScopeFilter(scopeUserId(userId));
 
     // Normalize keywords to node IDs
     const normalizedIds = detectedKeywords.map((k) =>
@@ -47,7 +70,7 @@ export class MemorySynthesisService {
       
       if (regexPatterns.length > 0) {
         const fuzzyNodes = await this.db.collection('memory_nodes')
-          .find({ $or: regexPatterns })
+          .find(mergeScopeFilter({ $or: regexPatterns }, scopeFilter) as any)
           .limit(20)
           .toArray();
         
@@ -66,13 +89,16 @@ export class MemorySynthesisService {
     // Query edges connected to any matching topic nodes, sorted by weight
     const edges = await this.db.collection('memory_edges').aggregate([
       {
-        $match: {
-          $or: [
-            { source: { $in: allNodeIds } },
-            { target: { $in: allNodeIds } },
-          ],
-          confidence: { $gt: 0.5 },
-        },
+        $match: mergeScopeFilter(
+          {
+            $or: [
+              { source: { $in: allNodeIds } },
+              { target: { $in: allNodeIds } },
+            ],
+            confidence: { $gt: 0.5 },
+          },
+          scopeFilter
+        ),
       },
       { $sort: { weight: -1 } },
       { $limit: 15 },
@@ -89,7 +115,7 @@ export class MemorySynthesisService {
 
     // Fetch all referenced node labels in one query
     const nodes = await this.db.collection('memory_nodes')
-      .find({ _id: { $in: [...referencedNodeIds] } } as any)
+      .find(mergeScopeFilter({ _id: { $in: [...referencedNodeIds] } }, scopeFilter) as any)
       .project({ _id: 1, label: 1, type: 1 })
       .toArray();
 
@@ -151,6 +177,7 @@ export class MemorySynthesisService {
    */
   public async getDeepGraphContext(
     detectedKeywords: string[],
+    userId: string,
     depth: number = 2
   ): Promise<{
     context: string;
@@ -167,6 +194,8 @@ export class MemorySynthesisService {
     assertVaultCollectionAllowed('memory_edges', 'memory-synthesis-service:getDeepGraphContext');
     assertVaultCollectionAllowed('memory_nodes', 'memory-synthesis-service:getDeepGraphContext');
 
+    const scopeFilter = await buildScopeFilter(scopeUserId(userId));
+
     const seedIds = detectedKeywords.map((k) =>
       `node_${k.toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}`
     );
@@ -180,13 +209,13 @@ export class MemorySynthesisService {
     for (let hop = 1; hop <= depth; hop++) {
       if (frontier.length === 0) break;
 
-      const batchEdges = await this.db.collection('memory_edges').find({
+      const batchEdges = await this.db.collection('memory_edges').find(mergeScopeFilter({
         $or: [
           { source: { $in: frontier } },
           { target: { $in: frontier } },
         ],
         confidence: { $gt: 0.5 },
-      })
+      }, scopeFilter) as any)
         .sort({ weight: -1 })
         .limit(30)
         .toArray();
@@ -230,7 +259,7 @@ export class MemorySynthesisService {
     // Fetch node labels
     const nodeMap = new Map<string, string>();
     const nodes = await this.db.collection('memory_nodes')
-      .find({ _id: { $in: [...visitedNodes] } } as any)
+      .find(mergeScopeFilter({ _id: { $in: [...visitedNodes] } }, scopeFilter) as any)
       .project({ _id: 1, label: 1, type: 1 })
       .toArray();
     for (const node of nodes) {

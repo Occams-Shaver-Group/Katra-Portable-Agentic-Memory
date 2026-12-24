@@ -4,6 +4,7 @@ import { crossSessionIntegrator } from '../processing/cross-session-integrator.j
 import { semanticIndexer } from './semantic-indexer.js';
 import { entityResolver } from '../integration/entity-resolver.js';
 import { memoryConsolidator } from '../memory/memory-consolidator.js';
+import { buildScopeFilter } from '../memory/memory-scope-service.js';
 
 export interface QueryPlan {
   id: string;
@@ -75,7 +76,7 @@ class QueryOrchestrationService {
         id: `${planId}_episodic`,
         type: 'episodic',
         collection: 'episodic_events',
-        query: this.buildEpisodicQuery(informationNeed, context),
+        query: await this.buildEpisodicQuery(informationNeed, context),
         limit: 50,
         weight: 0.9
       });
@@ -87,7 +88,7 @@ class QueryOrchestrationService {
         id: `${planId}_semantic`,
         type: 'semantic',
         collection: 'semantic_facts',
-        query: this.buildSemanticQuery(informationNeed, context),
+        query: await this.buildSemanticQuery(informationNeed, context),
         limit: 20,
         weight: 0.9
       });
@@ -99,7 +100,7 @@ class QueryOrchestrationService {
         id: `${planId}_graph`,
         type: 'knowledge_graph',
         collection: 'knowledge_nodes',
-        query: this.buildGraphQuery(informationNeed, context),
+        query: await this.buildGraphQuery(informationNeed, context),
         limit: 30,
         weight: 0.85
       });
@@ -111,7 +112,7 @@ class QueryOrchestrationService {
         id: `${planId}_asset`,
         type: 'asset',
         collection: 'asset_metadata',
-        query: this.buildAssetQuery(informationNeed, context),
+        query: await this.buildAssetQuery(informationNeed, context),
         limit: 10,
         weight: 0.7
       });
@@ -312,16 +313,18 @@ class QueryOrchestrationService {
     return uniqueTypes;
   }
 
-  private buildEpisodicQuery(informationNeed: string, context: Record<string, any>): Record<string, any> {
+  private resolveContextUserId(context: Record<string, any>): string | undefined {
+    return typeof context.userId === 'string' && context.userId.trim().length > 0
+      ? context.userId.trim()
+      : undefined;
+  }
+
+  private async buildEpisodicQuery(informationNeed: string, context: Record<string, any>): Promise<Record<string, any>> {
     const query: Record<string, any> = {};
 
-    // Don't restrict by session/user for memory recall if limitToSession/limitToUser is false
+    // Don't restrict by session for memory recall if limitToSession is false
     if (context.sessionId && context.limitToSession !== false) {
       query.session_id = context.sessionId;
-    }
-
-    if (context.userId && context.limitToUser !== false) {
-      query.user_id = context.userId;
     }
 
     // Extract search terms for episodic search
@@ -332,10 +335,11 @@ class QueryOrchestrationService {
       query.$text = { $search: searchTerms.join(' ') };
     }
 
-    return query;
+    const scopeFilter = await buildScopeFilter(this.resolveContextUserId(context));
+    return Object.assign(query, scopeFilter);
   }
 
-  private buildSemanticQuery(informationNeed: string, context: Record<string, any>): Record<string, any> {
+  private async buildSemanticQuery(informationNeed: string, context: Record<string, any>): Promise<Record<string, any>> {
     const searchTerms = this.extractSearchTerms(informationNeed);
     const query: Record<string, any> = {};
 
@@ -360,10 +364,11 @@ class QueryOrchestrationService {
       query.domain = context.domain;
     }
 
-    return query;
+    const scopeFilter = await buildScopeFilter(this.resolveContextUserId(context));
+    return Object.assign(query, scopeFilter);
   }
 
-  private buildGraphQuery(informationNeed: string, context: Record<string, any>): Record<string, any> {
+  private async buildGraphQuery(informationNeed: string, context: Record<string, any>): Promise<Record<string, any>> {
     const searchTerms = this.extractSearchTerms(informationNeed);
     const query: Record<string, any> = {};
 
@@ -380,16 +385,12 @@ class QueryOrchestrationService {
       query.type = context.entityType;
     }
 
-    return query;
+    const scopeFilter = await buildScopeFilter(this.resolveContextUserId(context));
+    return Object.assign(query, scopeFilter);
   }
 
-  private buildAssetQuery(informationNeed: string, context: Record<string, any>): Record<string, any> {
+  private async buildAssetQuery(informationNeed: string, context: Record<string, any>): Promise<Record<string, any>> {
     const query: Record<string, any> = {};
-
-    // Add user context
-    if (context.userId) {
-      query.userId = context.userId;
-    }
 
     // Add file type filter
     const searchTerms = this.extractSearchTerms(informationNeed);
@@ -398,7 +399,8 @@ class QueryOrchestrationService {
       query.$text = { $search: searchTerms.join(' ') };
     }
 
-    return query;
+    const scopeFilter = await buildScopeFilter(this.resolveContextUserId(context));
+    return Object.assign(query, scopeFilter);
   }
 
   private async executeQuery(queryStep: QueryStep): Promise<QueryResult> {

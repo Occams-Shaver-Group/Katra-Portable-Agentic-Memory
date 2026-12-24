@@ -9,7 +9,21 @@ import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { getCompactionQueueService, getSemanticMemoryService, getMemorySynthesisService } from '../services/integration/knowledge-graph-factory.js';
 import { get_database } from '../database/connection.js';
-import { DEFAULT_USER_ID } from '../services/memory/memory-scope-service.js';
+import { getCaller } from '../utils/caller-identity.js';
+
+/**
+ * Resolve the user_id a knowledge-graph request may read or process.
+ * Untrusted callers are pinned to their own identity; trusted callers
+ * (loopback / admin key) may target another user when they supply a non-empty
+ * requested id.
+ */
+function resolveGraphUserId(requested?: unknown): string {
+    const caller = getCaller();
+    if (caller.trusted && typeof requested === 'string' && requested.trim().length > 0) {
+        return requested.trim();
+    }
+    return caller.user_id;
+}
 
 function safeEqual(a: string, b: string): boolean {
     const ab = Buffer.from(a);
@@ -90,9 +104,7 @@ export function create_knowledge_graph_routes(): Hono {
   router.get('/stats', async (c) => {
     try {
       const rawUserId = c.req.query('user_id');
-      const userId = typeof rawUserId === 'string' && rawUserId.length > 0
-        ? rawUserId
-        : DEFAULT_USER_ID;
+      const userId = resolveGraphUserId(rawUserId);
 
       const sms = getSemanticMemoryService();
       const nodes = await sms.getAllNodes(userId);
@@ -126,6 +138,7 @@ export function create_knowledge_graph_routes(): Hono {
     try {
       const body = await c.req.json();
       const { query } = body;
+      const userId = resolveGraphUserId(body?.user_id ?? body?.userId);
 
       if (!query || typeof query !== 'string') {
         return c.json({ success: false, error: 'query is required' }, 400);
@@ -133,7 +146,7 @@ export function create_knowledge_graph_routes(): Hono {
 
       const synthesis = getMemorySynthesisService();
       const keywords = synthesis.extractKeywords(query);
-      const context = await synthesis.getGraphContextAsString(keywords);
+      const context = await synthesis.getGraphContextAsString(keywords, userId);
 
       return c.json({
         success: true,
@@ -161,6 +174,7 @@ export function create_knowledge_graph_routes(): Hono {
     try {
       const body = await c.req.json();
       const { query, depth = 2 } = body;
+      const userId = resolveGraphUserId(body?.user_id ?? body?.userId);
 
       if (!query || typeof query !== 'string') {
         return c.json({ success: false, error: 'query is required' }, 400);
@@ -168,7 +182,7 @@ export function create_knowledge_graph_routes(): Hono {
 
       const synthesis = getMemorySynthesisService();
       const keywords = synthesis.extractKeywords(query);
-      const result = await synthesis.getDeepGraphContext(keywords, Math.min(depth, 4));
+      const result = await synthesis.getDeepGraphContext(keywords, userId, Math.min(depth, 4));
 
       return c.json({
         success: true,
@@ -198,12 +212,11 @@ export function create_knowledge_graph_routes(): Hono {
     try {
       const body = await c.req.json();
 
-      // Resolve user scope. Coerce to string to prevent NoSQL injection
-      // (e.g. a body like { user_id: { "$ne": null } } must not bypass the filter).
+      // Resolve user scope. Only a trusted caller may target another user;
+      // non-string values are ignored (prevents NoSQL injection, e.g.
+      // { user_id: { "$ne": null } } cannot bypass the filter).
       const rawUserId = body?.user_id;
-      const userId = typeof rawUserId === 'string' && rawUserId.length > 0
-        ? rawUserId
-        : DEFAULT_USER_ID;
+      const userId = resolveGraphUserId(rawUserId);
 
       // Enforce rate limit to cap LLM API costs per user.
       const retryAfter = checkBuildRateLimit(userId);
