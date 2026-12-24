@@ -6,13 +6,30 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Optional
-
-import httpx
+from typing import Any
 
 from .config import BridgeConfig
 
+try:
+    from katra import KatraMCPClient as _SDKKatraMCPClient
+    from katra.exceptions import KatraError as _SDKKatraError
+except ImportError:
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[3] / "sdks" / "python"))
+    from katra import KatraMCPClient as _SDKKatraMCPClient
+    from katra.exceptions import KatraError as _SDKKatraError
+
 logger = logging.getLogger(__name__)
+
+
+def _base_url(mcp_url: str) -> str:
+    """Strip trailing slash and the /mcp suffix — the SDK appends /mcp itself."""
+    url = mcp_url.rstrip("/")
+    if url.endswith("/mcp"):
+        url = url[: -len("/mcp")]
+    return url
 
 
 @dataclass(frozen=True)
@@ -34,111 +51,44 @@ class KatraMCPClient:
 
     def __init__(self, config: BridgeConfig) -> None:
         self.config = config
-        self._client: Optional[httpx.AsyncClient] = None
-        self._mcp_session_id: Optional[str] = None
-        # Monotonic JSON-RPC request id. The retriever fires many tool calls
-        # concurrently over a single mcp-session-id; responses are matched to
-        # requests BY id, so a fixed id (previously 1/2) cross-wires or drops
-        # responses. A unique id per request keeps them demultiplexable.
-        self._rpc_id = 0
-
-    def _next_id(self) -> int:
-        self._rpc_id += 1
-        return self._rpc_id
+        self._sdk: _SDKKatraMCPClient | None = None
 
     async def __aenter__(self) -> "KatraMCPClient":
-        timeout = httpx.Timeout(self.config.timeout_seconds, connect=2.0)
-        self._client = httpx.AsyncClient(timeout=timeout)
-        await self._initialize()
-        return self
-
-    async def __aexit__(self, *args: Any) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
-        self._mcp_session_id = None
-
-    def _headers(self) -> dict[str, str]:
-        headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        }
-        if self._mcp_session_id:
-            headers["mcp-session-id"] = self._mcp_session_id
-        return headers
-
-    async def _initialize(self) -> None:
-        if self._client is None:
-            raise KatraClientError("HTTP client not opened")
-
-        init_payload = {
-            "jsonrpc": "2.0",
-            "id": self._next_id(),
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "kolega-katra-bridge", "version": "0.1.0"},
-            },
-        }
+        self._sdk = _SDKKatraMCPClient(
+            _base_url(self.config.mcp_url),
+            api_key=self.config.api_key,
+            timeout=self.config.timeout_seconds,
+        )
 
         # One retry: a single transient failure (the 2026-09-25 15:27 initialize
-        # timeout — empty httpx error, next request 90s later succeeded) used to
-        # cost the whole turn its context, including the post-/clear bootstrap.
-        # Slow-but-alive is common on a shared host, so retry once before
-        # giving up; ~0.4s of extra latency against a live server, nothing when
-        # the endpoint is genuinely down (connect timeout is 2s and still fails).
-        last_error: Optional[Exception] = None
+        # timeout — empty transport error, next request 90s later succeeded) used
+        # to cost the whole turn its context, including the post-/clear
+        # bootstrap. Slow-but-alive is common on a shared host, so retry once
+        # before giving up; ~0.4s of extra latency against a live server,
+        # nothing when the endpoint is genuinely down.
+        last_error: Exception | None = None
         for attempt in (1, 2):
             try:
-                response = await self._client.post(
-                    self.config.mcp_url,
-                    headers=self._headers(),
-                    json=init_payload,
-                )
-                response.raise_for_status()
+                await asyncio.to_thread(self._sdk.initialize)
                 break
-            except httpx.HTTPError as exc:
+            except _SDKKatraError as exc:
                 last_error = exc
                 if attempt == 1:
                     await asyncio.sleep(0.4)
         else:
             raise KatraClientError(f"MCP initialize request failed: {last_error}") from last_error
+        return self
 
-        self._mcp_session_id = response.headers.get("mcp-session-id")
-        if not self._mcp_session_id:
-            raise KatraClientError("MCP initialize did not return mcp-session-id")
-
-        # Notify initialized.
-        await self._client.post(
-            self.config.mcp_url,
-            headers=self._headers(),
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-        )
+    async def __aexit__(self, *args: Any) -> None:
+        self._sdk = None
 
     async def _call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        if self._client is None:
+        if self._sdk is None:
             raise KatraClientError("HTTP client not opened")
-
-        payload = {
-            "jsonrpc": "2.0",
-            "id": self._next_id(),
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
-        }
-
         try:
-            response = await self._client.post(
-                self.config.mcp_url,
-                headers=self._headers(),
-                json=payload,
-            )
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
+            return await asyncio.to_thread(self._sdk.call_tool, name, arguments)
+        except _SDKKatraError as exc:
             raise KatraClientError(f"tool {name} request failed: {exc}") from exc
-
-        return _parse_sse_response(response.text)
 
     async def get_working_memory(self, session_id: str, limit: int = 20) -> list[MemoryItem]:
         """Fetch the Redis-backed working memory for the current session."""
@@ -517,39 +467,6 @@ class KatraMCPClient:
 # ---------------------------------------------------------------------------
 # Response parsing helpers
 # ---------------------------------------------------------------------------
-
-
-def _parse_sse_response(text: str) -> Any:
-    """Parse an MCP tools/call SSE response into the JSON-RPC result."""
-    if not text:
-        return None
-
-    data_lines: list[str] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("data:"):
-            data_lines.append(line[5:].lstrip())
-
-    if not data_lines:
-        # Some transports return raw JSON; tolerate that.
-        try:
-            return json.loads(text)
-        except json.JSONDecodeError:
-            return None
-
-    payload = "\n".join(data_lines)
-    try:
-        parsed = json.loads(payload)
-    except json.JSONDecodeError:
-        return None
-
-    if isinstance(parsed, dict):
-        if "result" in parsed:
-            return parsed["result"]
-        if "error" in parsed:
-            logger.warning("MCP tool returned error: %s", parsed["error"])
-            return None
-    return parsed
 
 
 def _pluck_content_list(result: Any) -> list[Any]:
