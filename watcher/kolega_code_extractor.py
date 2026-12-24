@@ -20,13 +20,13 @@ import json
 import os
 import sys
 import time
-import uuid
 import hashlib
 import logging
 import argparse
-import requests
 from pathlib import Path
 from typing import Optional
+
+from sdk_client import KatraError, make_client
 
 DEFAULT_SESSIONS_DIR = os.path.expanduser(
     "~/Library/Application Support/kolega-code/sessions"
@@ -228,107 +228,33 @@ def parse_session_file(path: Path) -> Optional[dict]:
     }
 
 
-def initialize_mcp(session: requests.Session, mcp_url: str, api_key: str) -> Optional[str]:
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-
-    try:
-        r = session.post(
-            mcp_url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                # Unique per-request id — avoids response cross-wiring when calls
-                # are multiplexed over a shared mcp-session-id.
-                "id": f"init-{uuid.uuid4().hex}",
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": {"name": "kolega-code-extractor", "version": "1.0"},
-                },
-            },
-            timeout=10,
-        )
-        mcp_sid = r.headers.get("mcp-session-id", "")
-        if not mcp_sid:
-            log.error("No MCP session ID returned")
-            return None
-
-        init_headers = dict(headers)
-        init_headers["mcp-session-id"] = mcp_sid
-        session.post(
-            mcp_url,
-            headers=init_headers,
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            timeout=10,
-        )
-        return mcp_sid
-    except Exception as e:
-        log.error(f"MCP initialization failed: {e}")
-    return None
-
-
 def store_session(session: dict, mcp_url: str, api_key: str, user_id: str, shared_id: str = "") -> bool:
     """Store one session's full transcript as a Katra memory."""
-    req_session = requests.Session()
-    mcp_sid = initialize_mcp(req_session, mcp_url, api_key)
-    if not mcp_sid:
+    client = make_client(mcp_url, api_key)
+    try:
+        client.initialize()
+    except KatraError as e:
+        log.error(f"MCP initialization failed: {e}")
         return False
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "mcp-session-id": mcp_sid,
-    }
-
     try:
-        r = req_session.post(
-            mcp_url,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": f"call-{uuid.uuid4().hex}",
-                "method": "tools/call",
-                "params": {
-                    "name": "store_memory",
-                    "arguments": {
-                        "content": session["transcript"],
-                        "category": "event",
-                        "user_id": user_id,
-                        "session_id": session["session_id"],
-                        "source": "kolega-code",
-                        "tags": [
-                            "kolega-code",
-                            "conversation",
-                            "full-transcript",
-                            "auto-collected",
-                        ],
-                        **({"shared_id": shared_id} if shared_id else {}),
-                    },
-                },
-            },
-            timeout=30,
-        )
-
-        raw_text = r.content.decode("utf-8", errors="replace")
-        data_lines = [l[5:].lstrip() for l in raw_text.splitlines() if l.startswith("data:")]
-        if data_lines:
-            payload = "\n".join(data_lines)
-            try:
-                resp = json.loads(payload)
-                if resp.get("result"):
-                    return True
-                else:
-                    log.warning(f"store_memory error: {resp.get('error', 'unknown')}")
-            except json.JSONDecodeError as e:
-                log.error(f"Failed to parse SSE payload: {e}. payload={payload[:300]!r}")
-        else:
-            log.warning(f"No SSE data from store_memory. Status={r.status_code}, text={raw_text[:300]!r}")
+        client.call_tool("store_memory", {
+            "content": session["transcript"],
+            "category": "event",
+            "user_id": user_id,
+            "session_id": session["session_id"],
+            "source": "kolega-code",
+            "tags": [
+                "kolega-code",
+                "conversation",
+                "full-transcript",
+                "auto-collected",
+            ],
+            **({"shared_id": shared_id} if shared_id else {}),
+        })
+        return True
+    except KatraError as err:
+        log.warning(f"store_memory error: {err}")
     except Exception as e:
         log.error(f"store_memory request failed: {e}")
 
