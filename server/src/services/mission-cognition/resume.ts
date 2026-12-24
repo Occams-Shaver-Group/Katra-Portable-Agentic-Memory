@@ -12,10 +12,10 @@
 // excluded (`creative_baton.code`), never silently dropped. No private content
 // crosses: the section is built from the allow-listed baton packet, the work
 // queue rows its provenance points at, and counts (see
-// `processing/creative-baton-resume.ts`).
+// `orchestration/creative-baton-resume.ts`).
 import type { Db } from 'mongodb';
 import { COLLECTIONS } from './collections.js';
-import { buildBatonResumeSection, type BatonResumeSection } from '../processing/creative-baton-resume.js';
+import { buildBatonResumeSection, type BatonResumeSection } from '../orchestration/creative-baton-resume.js';
 import type { MissionState, StateDelta } from '../../types/cognitive-control.js';
 
 export interface ResumeReport {

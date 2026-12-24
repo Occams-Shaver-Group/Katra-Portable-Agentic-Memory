@@ -97,12 +97,6 @@
       "to": "src/services/processing/background-processor.ts",
       "fromArea": "memory",
       "toArea": "processing"
-    },
-    {
-      "from": "src/services/mission-cognition/resume.ts",
-      "to": "src/services/processing/creative-baton-resume.ts",
-      "fromArea": "mission-cognition",
-      "toArea": "processing"
     }
   ]
 }
