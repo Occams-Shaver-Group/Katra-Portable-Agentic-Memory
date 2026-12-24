@@ -34,7 +34,7 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { get_database, is_database_connected } from './database/connection.js';
-import { getAgentIdentityName, getAgentIdentity } from './services/infrastructure/agent-identity.js';
+import { getAgentIdentityName } from './services/infrastructure/agent-identity.js';
 import { is_redis_healthy } from './database/redis-connection.js';
 import { bootstrapKernel } from './composition/bootstrap.js';
 import { working_memory_service } from './services/memory/working-memory-service.js';
@@ -101,6 +101,10 @@ import {
   ExploreGraphInput,
   WorkingMemoryInput,
 } from './services/orchestration/mcp-history-graph-tools-service.js';
+import {
+  handleGetMyIdentity,
+  handleGetMindWander,
+} from './services/orchestration/mcp-identity-tools-service.js';
 import {
   handleSearchKatraSkills,
   handleLoadKatraSkill,
@@ -1237,26 +1241,17 @@ export {
   WorkingMemoryInput,
 };
 
-/**
- * Self-service identity for wake rituals — pinned to the caller.
- */
-async function handleGetMyIdentity(args: unknown): Promise<TextContent[]> {
-  const input = z.object({
-    user_id: z.string().optional(),
-  }).parse(args);
-  const userId = resolveUserId(input.user_id);
-  const identity = await getAgentIdentity(userId);
-  const lines: string[] = [
-    '## Identity',
-    '',
-    `**name:** ${identity.name}`,
-    `**user_id:** ${userId}`,
-    `**established:** ${identity.established ?? '—'}`,
-    `**chosen_by:** ${identity.chosen_by ?? '—'}`,
-  ];
-  if (identity.rationale) lines.push(`**rationale:** ${identity.rationale}`);
-  return [{ type: 'text', text: lines.join('\n') }];
-}
+// ── Identity / mind-wander handlers (Orchestration — F2.21) ───────
+// The get_my_identity / get_mind_wander handler bodies moved to
+// services/orchestration/mcp-identity-tools-service.ts; the dispatch table
+// delegates to the service functions directly. These re-exports keep the
+// pre-move module surface intact for existing importers and the
+// caller-pinning source guard (the handlers pin the caller via
+// resolveUserId(input.user_id) inside the service before reading).
+export {
+  handleGetMyIdentity,
+  handleGetMindWander,
+};
 
 /**
  * get_my_personality — the caller's own resolved memory personality (ITER-2).
@@ -1345,32 +1340,6 @@ async function readNewestLiveMode(
     };
   }
   return null;
-}
-
-async function handleGetMindWander(args: unknown): Promise<TextContent[]> {
-  const input = z.object({
-    user_id: z.string().optional(),
-  }).parse(args);
-  const userId = resolveUserId(input.user_id);
-
-  const service = SelfModelService.get_instance();
-  const wander = await service.generateMindWander(userId);
-
-  const lines: string[] = [
-    '## Mind Wander',
-    '',
-    `**Narrative:** ${wander.narrative}`,
-  ];
-
-  if (wander.path.length > 0) {
-    lines.push('', '**Path:** ' + wander.path.join(' → '));
-  }
-
-  if (wander.stored_event_id) {
-    lines.push('', `**Stored as episodic event:** \`${wander.stored_event_id}\``);
-  }
-
-  return [{ type: 'text', text: lines.join('\n') }];
 }
 
 export async function handleGetAgentBeliefs(args: unknown): Promise<TextContent[]> {
