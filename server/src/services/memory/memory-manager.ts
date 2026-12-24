@@ -6,7 +6,7 @@
 import { get_database } from '../../database/connection.js';
 import { ObjectId } from 'mongodb';
 import { generateContentHash, generateIdempotencyKey, stableContentHash } from '../infrastructure/content-hash-utils.js';
-import { MemoryDecayService } from '../processing/memory-decay-service.js';
+import { MemoryDecayService } from './memory-decay-service.js';
 import { propositionKeyOf, propositionOf } from './proposition-key.js';
 import {
   episodicPropositionFilter,

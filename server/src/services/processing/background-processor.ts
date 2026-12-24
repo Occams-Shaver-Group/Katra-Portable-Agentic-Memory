@@ -9,6 +9,7 @@
  */
 
 import { MemoryManager } from '../memory/memory-manager.js';
+import { MemoryDecayService } from '../memory/memory-decay-service.js';
 import { extraction_service, ExtractionContext } from './extraction-service.js';
 import { dispatch_service, DispatchContext } from './dispatch-service.js';
 import { getEpisodicEventManager } from '../memory/episodic-event-manager.js';
@@ -81,6 +82,10 @@ export class BackgroundProcessor {
     } else {
       console.log('⏸️ Mission trigger sweep disabled (MISSION_TRIGGER_SWEEP_MS=0)');
     }
+
+    // Ranked decay maintenance: recompute strengths and rank the weakest
+    // memories on a slow cadence (lease-guarded across instances).
+    MemoryDecayService.get_instance().startDecayMaintenance();
   }
 
   /**
@@ -127,6 +132,7 @@ export class BackgroundProcessor {
       clearInterval(this.triggerSweepInterval);
       this.triggerSweepInterval = null;
     }
+    MemoryDecayService.get_instance().stopDecayMaintenance();
   }
 
   /**

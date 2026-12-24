@@ -99,12 +99,6 @@
       "toArea": "processing"
     },
     {
-      "from": "src/services/memory/memory-manager.ts",
-      "to": "src/services/processing/memory-decay-service.ts",
-      "fromArea": "memory",
-      "toArea": "processing"
-    },
-    {
       "from": "src/services/memory/working-memory-service.ts",
       "to": "src/services/processing/decision-action-service.ts",
       "fromArea": "memory",
