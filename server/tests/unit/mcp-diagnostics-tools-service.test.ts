@@ -7,8 +7,9 @@
  *    re-exports the same handler and schema names, and the service never
  *    reaches back into mcp-server, routes, index or composition (and does not
  *    import the MCP SDK);
- *  - handleExploreGraph / handleWorkingMemory / handleListAssets /
- *    handleSearchByFeeling / memorySnippet stay in mcp-server.ts;
+ *  - handleListAssets / handleSearchByFeeling / memorySnippet stay in
+ *    mcp-server.ts (handleExploreGraph / handleWorkingMemory moved to
+ *    mcp-history-graph-tools-service.ts in F2.20);
  *  - output text is byte-for-byte unchanged: disconnected guards, markdown
  *    tables, emoji markers, heartbeat status normalisation, memory scope
  *    messages, provider defaults and error paths;
@@ -263,8 +264,6 @@ describe('source assertions — orchestration service owns the diagnostics/confi
   });
 
   it('leaves the other inline handlers in mcp-server.ts', () => {
-    expect(mcpServerSource).toMatch(/^async function handleExploreGraph\(/m);
-    expect(mcpServerSource).toMatch(/^async function handleWorkingMemory\(/m);
     expect(mcpServerSource).toMatch(/^async function handleListAssets\(/m);
     expect(mcpServerSource).toMatch(/^export async function handleSearchByFeeling\(/m);
     expect(mcpServerSource).toMatch(/^async function memorySnippet\(/m);
