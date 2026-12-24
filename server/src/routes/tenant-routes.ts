@@ -14,23 +14,19 @@ import {
   regenerateApiKey,
   deleteTenant,
 } from '../services/integration/tenant-service.js';
-import { validateKatraKey } from '../utils/api-key-manager.js';
+import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 
 export function create_tenant_routes(): Hono {
   const app = new Hono();
 
   // Defense-in-depth: always require KATRA_API_KEY regardless of parent
   // middleware state. Tenant management endpoints are admin-only.
-  app.use('*', async (c, next) => {
-    const header = c.req.header('Authorization') ?? '';
-    const presented = /^Bearer\s+(.+)$/i.exec(header)?.[1];
-
-    if (!presented || !validateKatraKey(presented)) {
-      console.warn(`Tenant admin auth rejected: ${c.req.method} ${c.req.path}`);
-      return c.json({ error: 'Unauthorized', message: 'Admin API key required' }, 401);
-    }
-    return next();
-  });
+  app.use('*', createKatraAuthMiddleware({
+    requireBearer: true,
+    acceptResolvedCaller: false,
+    unauthorizedMessage: 'Admin API key required',
+    onReject: (c) => console.warn(`Tenant admin auth rejected: ${c.req.method} ${c.req.path}`),
+  }));
 
   /**
    * POST /api/v1/tenants — Create a new tenant

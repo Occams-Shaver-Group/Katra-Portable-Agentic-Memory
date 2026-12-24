@@ -152,8 +152,8 @@ describe('source assertions — thin route adapters (F2.9)', () => {
     );
     expect(reflectionRouteSource).toContain('export const create_reflection_routes');
     expect(reflectionRouteSource).toContain("router.use('*', create_rate_limiter({ keyPrefix: 'reflection', max: 60, windowMs: 60_000 }))");
-    expect(reflectionRouteSource).toContain('validateKatraKey(tokenToValidate)');
-    expect(reflectionRouteSource).toContain('resolveCallerFromHono(c)');
+    expect(reflectionRouteSource).toContain("from '../middleware/katra-auth.js'");
+    expect(reflectionRouteSource).toContain('createKatraAuthMiddleware(');
 
     const registrations = reflectionRouteSource.match(/\brouter\.(get|post|put|delete)\(/g) ?? [];
     expect(registrations).toHaveLength(7);

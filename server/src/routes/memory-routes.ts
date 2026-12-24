@@ -10,9 +10,8 @@
  */
 
 import { Hono, type Context } from 'hono';
-import { validateKatraKey } from '../utils/api-key-manager.js';
-import { getCaller, runWithCaller } from '../utils/caller-identity.js';
-import { resolveCallerFromHono } from '../middleware/caller-auth.js';
+import { getCaller } from '../utils/caller-identity.js';
+import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 import {
     addWorkingMemory,
     clearWorkingMemory,
@@ -69,23 +68,7 @@ async function readJsonBody(c: Context): Promise<ParsedBody> {
 export const create_memory_routes = (): Hono => {
     const router = new Hono();
 
-    router.use('*', async (c, next) => {
-        const authHeader = c.req.header('Authorization') ?? '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-        const queryToken = c.req.query('token') ?? '';
-        const tokenToValidate = token || queryToken;
-        if (validateKatraKey(tokenToValidate)) {
-            return next();
-        }
-        // F1: also accept callers whose identity was resolved by the app-level
-        // middleware (loopback → trusted katra; client_keys-mapped keys;
-        // legacy env keys). Requests that map to no identity stay rejected.
-        const caller = await resolveCallerFromHono(c);
-        if (caller) {
-            return runWithCaller(caller, () => next());
-        }
-        return c.json({ error: 'Unauthorized', message: 'API key required' }, 401);
-    });
+    router.use('*', createKatraAuthMiddleware());
 
     // Health check endpoint
     router.get('/health', async (c) => {
