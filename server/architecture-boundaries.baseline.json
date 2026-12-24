@@ -79,24 +79,5 @@
     "utils -> vault",
     "vault -> composition"
   ],
-  "violations": [
-    {
-      "from": "src/services/memory/episodic-event-manager.ts",
-      "to": "src/services/integration/agmt-affect-client.ts",
-      "fromArea": "memory",
-      "toArea": "integration"
-    },
-    {
-      "from": "src/services/memory/episodic-event-manager.ts",
-      "to": "src/services/processing/affect-engine.ts",
-      "fromArea": "memory",
-      "toArea": "processing"
-    },
-    {
-      "from": "src/services/memory/episodic-event-manager.ts",
-      "to": "src/services/processing/background-processor.ts",
-      "fromArea": "memory",
-      "toArea": "processing"
-    }
-  ]
+  "violations": []
 }
