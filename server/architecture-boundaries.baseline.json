@@ -135,36 +135,6 @@
       "toArea": "processing"
     },
     {
-      "from": "src/routes/recall-routes.ts",
-      "to": "src/services/infrastructure/query-orchestration-service.ts",
-      "fromArea": "routes",
-      "toArea": "infrastructure"
-    },
-    {
-      "from": "src/routes/recall-routes.ts",
-      "to": "src/services/memory/memory-manager.ts",
-      "fromArea": "routes",
-      "toArea": "memory"
-    },
-    {
-      "from": "src/routes/recall-routes.ts",
-      "to": "src/services/processing/context-synthesis-service.ts",
-      "fromArea": "routes",
-      "toArea": "processing"
-    },
-    {
-      "from": "src/routes/reflection-routes.ts",
-      "to": "src/services/infrastructure/reflection-store.ts",
-      "fromArea": "routes",
-      "toArea": "infrastructure"
-    },
-    {
-      "from": "src/routes/reflection-routes.ts",
-      "to": "src/services/processing/sleep-consolidation-service.ts",
-      "fromArea": "routes",
-      "toArea": "processing"
-    },
-    {
       "from": "src/services/memory/episodic-event-manager.ts",
       "to": "src/services/integration/agmt-affect-client.ts",
       "fromArea": "memory",
