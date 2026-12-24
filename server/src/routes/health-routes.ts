@@ -1,12 +1,11 @@
 import { Hono } from 'hono';
-import { llmService } from '../services/infrastructure/llm-service.js';
-import { embeddingService } from '../services/infrastructure/embedding-service.js';
-import { MemoryIntegrityService } from '../services/infrastructure/memory-integrity.js';
+import {
+  getHealthReport,
+  getLlmServiceStatus,
+} from '../services/orchestration/health-routes-service.js';
 import {
   ping_database,
   get_latest_event_probe,
-  is_database_connected,
-  is_redis_healthy,
 } from '../kernel/observability/health-service.js';
 
 export const create_diagnostic_routes = (): Hono => {
@@ -16,22 +15,8 @@ export const create_diagnostic_routes = (): Hono => {
    * Health check — no auth required
    */
   router.get('/health', async (c) => {
-    const mongoOk = is_database_connected();
-    const redisOk = await is_redis_healthy();
-    const llmStatus = llmService.getServiceStatus();
-    const integrityService = MemoryIntegrityService.get_instance();
-    const integrityReport = await integrityService.getIntegrityReport();
-    return c.json({
-      status: mongoOk && redisOk ? 'ok' : 'degraded',
-      services: {
-        mongodb: mongoOk ? 'connected' : 'disconnected',
-        redis: redisOk ? 'connected' : 'disconnected',
-        llm: llmStatus.available ? llmStatus.provider : 'unavailable',
-        embeddings: embeddingService.isReady ? 'available' : 'unavailable',
-      },
-      version: '1.0.0',
-        memory_integrity: integrityReport,
-    });
+    const result = await getHealthReport();
+    return c.json(result.body, result.status as any);
   });
 
   /**
@@ -74,7 +59,7 @@ export const create_diagnostic_routes = (): Hono => {
       // Test 2: LLM Service availability (status-only, no API call)
       console.log('🔍 Checking LLM service status...');
       const llmStart = Date.now();
-      const llmStatus = llmService.getServiceStatus();
+      const llmStatus = getLlmServiceStatus();
       
       if (llmStatus.available) {
         diagnostics.tests.llm_service = {

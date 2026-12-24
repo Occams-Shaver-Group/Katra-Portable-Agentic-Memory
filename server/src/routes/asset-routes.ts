@@ -11,7 +11,7 @@ import { insert_asset_upload_event } from '../kernel/storage/asset-memory-servic
 import { v4 as uuidv4 } from 'uuid';
 import { generateContentHash } from '../kernel/util/content-hash-utils.js';
 import { validateKatraKey } from '../utils/api-key-manager.js';
-import { DEFAULT_USER_ID } from '../services/memory/memory-scope-service.js';
+import { createAssetUploadUrl } from '../services/orchestration/asset-routes-service.js';
 
 /**
  * Create asset management routes
@@ -37,30 +37,8 @@ export function create_assets_routes(): Hono {
     router.post('/upload-url', async (c) => {
         try {
             const body = await c.req.json();
-            const { filename, content_type, session_id, tags, lifecycle_days } = body;
-            
-            if (!filename || !content_type) {
-                return c.json({
-                    success: false,
-                    error: 'filename and content_type are required'
-                }, 400);
-            }
-
-            const upload_data = await s3_asset_service.get_upload_url(
-                filename,
-                content_type,
-                {
-                    user_id: DEFAULT_USER_ID,
-                    session_id,
-                    tags,
-                    lifecycle_days
-                }
-            );
-            
-            return c.json({
-                success: true,
-                data: upload_data
-            });
+            const result = await createAssetUploadUrl(body);
+            return c.json(result.body, result.status as any);
         } catch (error) {
             console.error('❌ Failed to generate upload URL:', error);
             return c.json({
