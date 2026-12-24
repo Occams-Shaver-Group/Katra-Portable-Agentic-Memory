@@ -60,6 +60,7 @@ import { getEpisodicEventManager } from './services/memory/episodic-event-manage
 import { stableContentHash } from './services/infrastructure/content-hash-utils.js';
 import { validateMcpKey, isMcpAuthConfigured, validateKatraKey, isKatraAuthConfigured, resolveCallerIdentity, extractPresentedKey, hashApiKey } from './utils/api-key-manager.js';
 import { runWithCaller, getCaller, resolveUserId, type CallerIdentity } from './kernel/auth/caller-identity.js';
+import { resolveMcpTenant, withMcpTenant } from './middleware/mcp-tenant.js';
 import { ReflectionStore } from './services/infrastructure/reflection-store.js';
 import { MemoryIntegrityService } from './services/infrastructure/memory-integrity.js';
 import { salienceService, driveStateService, emotionalContextService, identityKernelService, actionPolicyService } from './services/orchestration/orchestration-services.js';
@@ -4273,9 +4274,20 @@ async function startHTTPServer(): Promise<void> {
       return;
     }
 
+    // F2.2: tenant resolution parity with REST — in multi-tenant mode the
+    // presented key must resolve to a tenant (or the admin key); a missing or
+    // unresolved key is rejected before any work starts.
+    const tenantResolution = await resolveMcpTenant(req);
+    if (!tenantResolution.ok) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Unauthorized. ${tenantResolution.reason} — a valid tenant API key is required` }));
+      return;
+    }
+
     // F1: run the whole request inside the caller identity so every tool
     // invocation is attributed to the caller's user_id.
-    await runWithCaller(callerIdentity ?? getCaller(), async () => {
+    // F2.2: and inside the resolved tenant context (ALS) in multi-tenant mode.
+    const wrapped = await withMcpTenant(req, () => runWithCaller(callerIdentity ?? getCaller(), async () => {
 
     if (req.url === '/mcp') {
       const sessionId = req.headers['mcp-session-id'] as string | undefined;
@@ -4363,7 +4375,11 @@ async function startHTTPServer(): Promise<void> {
 
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found', endpoints: ['/mcp', '/health'] }));
-    });
+    }));
+    if (!wrapped.ok) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Unauthorized. ${wrapped.reason} — a valid tenant API key is required` }));
+    }
   });
 
   const identityName = await getAgentIdentityName();
