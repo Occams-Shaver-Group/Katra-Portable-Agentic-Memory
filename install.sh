@@ -323,6 +323,15 @@ configure_env() {
     env_set MONGODB_URI "mongodb://${mongo_user}:${mongo_pass}@mongo:27017/${db}?authSource=admin&retryWrites=true&w=majority"
     ok "generated MongoDB credentials (MONGO_PASS and MONGODB_URI kept in sync)"
 
+    # Redis: docker-compose starts redis with --requirepass REDIS_PASSWORD.
+    # The password appears twice — as REDIS_PASSWORD and inline in REDIS_URL —
+    # so both are generated together to keep them in sync.
+    local redis_pass
+    redis_pass="$(gen_secret 24)"
+    env_set REDIS_PASSWORD "$redis_pass"
+    env_set REDIS_URL "redis://default:${redis_pass}@redis:6379"
+    ok "generated Redis password (REDIS_PASSWORD and REDIS_URL kept in sync)"
+
     # MinIO: the server authenticates with the same pair it was seeded
     # with, so MINIO_USER/MINIO_PASS and the AWS_* keys must match.
     # MinIO requires a user of 3+ chars and a password of 8+ chars.

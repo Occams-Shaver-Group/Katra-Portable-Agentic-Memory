@@ -15,26 +15,54 @@ const MAX_CONNECTION_ATTEMPTS = 5;
 const RECONNECT_DELAY = 2000;
 
 /**
- * Normalize Redis URL — if REDIS_URL is just host:port (no protocol),
- * construct a proper redis:// URL from REDIS_PASSWORD.
+ * Normalize Redis URL.
+ * - If raw_url is just host:port (no protocol), construct a proper redis://
+ *   URL from password.
+ * - If raw_url is a redis:// or rediss:// URL without a password and password
+ *   is set, inject the URL-encoded password, preserving scheme, host, port,
+ *   path and query.
+ * - A URL that already carries a password is returned unchanged.
  */
-function normalize_redis_url(): string | undefined {
-    const raw_url = process.env.REDIS_URL;
-    const password = process.env.REDIS_PASSWORD;
-
+export function normalize_redis_url(raw_url?: string, password?: string): string | undefined {
     if (!raw_url) return undefined;
 
-    // Already a full URL?
-    if (raw_url.startsWith('redis://') || raw_url.startsWith('rediss://')) {
-        return raw_url;
+    if (!raw_url.startsWith('redis://') && !raw_url.startsWith('rediss://')) {
+        // It's just host:port — build the URL
+        if (password) {
+            return `redis://default:${encodeURIComponent(password)}@${raw_url}`;
+        }
+        return `redis://${raw_url}`;
     }
 
-    // It's just host:port — build the URL
-    if (password) {
-        return `redis://default:${encodeURIComponent(password)}@${raw_url}`;
+    const sep = raw_url.indexOf('://');
+    const scheme = raw_url.slice(0, sep);
+    const rest = raw_url.slice(sep + 3);
+
+    // The authority ends at the first path, query or fragment delimiter.
+    let authority_end = rest.length;
+    for (const delimiter of ['/', '?', '#']) {
+        const idx = rest.indexOf(delimiter);
+        if (idx !== -1 && idx < authority_end) authority_end = idx;
+    }
+    const authority = rest.slice(0, authority_end);
+    const suffix = rest.slice(authority_end);
+
+    const at = authority.lastIndexOf('@');
+    if (at !== -1) {
+        const userinfo = authority.slice(0, at);
+        const colon = userinfo.indexOf(':');
+        const existing_password = colon === -1 ? '' : userinfo.slice(colon + 1);
+        if (existing_password) return raw_url;
+
+        if (!password) return raw_url;
+
+        const username = colon === -1 ? userinfo : userinfo.slice(0, colon);
+        return `${scheme}://${username}:${encodeURIComponent(password)}@${authority.slice(at + 1)}${suffix}`;
     }
 
-    return `redis://${raw_url}`;
+    if (!password) return raw_url;
+
+    return `${scheme}://:${encodeURIComponent(password)}@${authority}${suffix}`;
 }
 
 /**
@@ -59,7 +87,7 @@ const redis_config = {
     password: process.env.REDIS_PASSWORD,
     db: parseInt(process.env.REDIS_DB || '0'),
     // Use normalized Redis Cloud URL if provided
-    url: normalize_redis_url()
+    url: normalize_redis_url(process.env.REDIS_URL, process.env.REDIS_PASSWORD)
 };
 
 /**

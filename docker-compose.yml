@@ -55,12 +55,14 @@ services:
     volumes:
       - ${DATA_DIR:-./data}/redis:/data
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is not set}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is not set}
     ports:
       - "127.0.0.1:${HOST_REDIS_PORT:-6384}:6379"
     networks:
       - katra-net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
