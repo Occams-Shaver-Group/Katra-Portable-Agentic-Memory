@@ -2,9 +2,12 @@ import { Hono } from 'hono';
 import { llmService } from '../services/infrastructure/llm-service.js';
 import { embeddingService } from '../services/infrastructure/embedding-service.js';
 import { MemoryIntegrityService } from '../services/infrastructure/memory-integrity.js';
-import { get_database } from '../database/connection.js';
-import { is_database_connected } from '../database/connection.js';
-import { is_redis_healthy } from '../database/redis-connection.js';
+import {
+  ping_database,
+  get_latest_event_probe,
+  is_database_connected,
+  is_redis_healthy,
+} from '../kernel/observability/health-service.js';
 
 export const create_diagnostic_routes = (): Hono => {
   const router = new Hono();
@@ -47,12 +50,19 @@ export const create_diagnostic_routes = (): Hono => {
       console.log('🔍 Testing database connectivity...');
       const dbStart = Date.now();
       try {
-        const db = get_database();
-        await db.admin().ping();
-        diagnostics.tests.database = {
-          status: 'ok',
-          time: Date.now() - dbStart
-        };
+        const pingOk = await ping_database();
+        if (pingOk) {
+          diagnostics.tests.database = {
+            status: 'ok',
+            time: Date.now() - dbStart
+          };
+        } else {
+          diagnostics.tests.database = {
+            status: 'error',
+            error: 'Database ping failed',
+            time: Date.now() - dbStart
+          };
+        }
       } catch (error) {
         diagnostics.tests.database = {
           status: 'error',
@@ -86,10 +96,8 @@ export const create_diagnostic_routes = (): Hono => {
       console.log('🔍 Testing memory operations...');
       const memoryStart = Date.now();
       try {
-        const db = get_database();
-        
         // Quick read test
-        const testQuery = await db.collection('episodic_events').findOne({}, { sort: { timestamp: -1 } });
+        const testQuery = await get_latest_event_probe();
         
         diagnostics.tests.memory_operations = {
           status: 'ok',

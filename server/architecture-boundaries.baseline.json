@@ -148,24 +148,6 @@
     },
     {
       "from": "src/routes/asset-routes.ts",
-      "to": "src/database/connection.ts",
-      "fromArea": "routes",
-      "toArea": "database"
-    },
-    {
-      "from": "src/routes/asset-routes.ts",
-      "to": "src/services/infrastructure/content-hash-utils.ts",
-      "fromArea": "routes",
-      "toArea": "infrastructure"
-    },
-    {
-      "from": "src/routes/asset-routes.ts",
-      "to": "src/services/infrastructure/s3-asset-service.ts",
-      "fromArea": "routes",
-      "toArea": "infrastructure"
-    },
-    {
-      "from": "src/routes/asset-routes.ts",
       "to": "src/services/memory/memory-scope-service.ts",
       "fromArea": "routes",
       "toArea": "memory"
@@ -211,24 +193,6 @@
       "to": "src/services/mission-cognition/scheduler-mode.ts",
       "fromArea": "routes",
       "toArea": "mission-cognition"
-    },
-    {
-      "from": "src/routes/graph-routes.ts",
-      "to": "src/database/connection.ts",
-      "fromArea": "routes",
-      "toArea": "database"
-    },
-    {
-      "from": "src/routes/health-routes.ts",
-      "to": "src/database/connection.ts",
-      "fromArea": "routes",
-      "toArea": "database"
-    },
-    {
-      "from": "src/routes/health-routes.ts",
-      "to": "src/database/redis-connection.ts",
-      "fromArea": "routes",
-      "toArea": "database"
     },
     {
       "from": "src/routes/health-routes.ts",

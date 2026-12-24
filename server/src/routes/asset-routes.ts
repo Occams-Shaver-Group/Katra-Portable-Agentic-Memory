@@ -6,10 +6,10 @@
  */
 
 import { Hono } from 'hono';
-import { s3_asset_service } from '../services/infrastructure/s3-asset-service.js';
-import { get_database } from '../database/connection.js';
+import { s3_asset_service } from '../kernel/storage/s3-asset-service.js';
+import { insert_asset_upload_event } from '../kernel/storage/asset-memory-service.js';
 import { v4 as uuidv4 } from 'uuid';
-import { generateContentHash } from '../services/infrastructure/content-hash-utils.js';
+import { generateContentHash } from '../kernel/util/content-hash-utils.js';
 import { validateKatraKey } from '../utils/api-key-manager.js';
 import { DEFAULT_USER_ID } from '../services/memory/memory-scope-service.js';
 
@@ -382,7 +382,6 @@ export function create_assets_routes(): Hono {
 
             // Store file_upload episodic event for memory recall
             try {
-                const db = get_database();
                 const userId = user_id || 'demo-user';
                 const sessId = session_id || `upload-${Date.now()}`;
                 const contentHash = generateContentHash({
@@ -391,7 +390,7 @@ export function create_assets_routes(): Hono {
                     user_id: userId,
                     session_id: sessId,
                 });
-                await db.collection('episodic_events').insertOne({
+                await insert_asset_upload_event({
                     id: uuidv4(),
                     user_id: userId,
                     session_id: sessId,
