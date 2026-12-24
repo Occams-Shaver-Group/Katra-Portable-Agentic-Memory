@@ -8,7 +8,7 @@
 import { get_redis_client, is_redis_healthy } from '../../database/redis-connection.js';
 import { get_database } from '../../database/connection.js';
 import { v4 as uuidv4 } from 'uuid';
-import { DecisionActionService } from '../processing/decision-action-service.js';
+import { getWorkingMemoryOutcomePort } from './working-memory-outcome-port.js';
 
 export interface WorkingMemoryItem {
     id: string;
@@ -720,7 +720,7 @@ export class WorkingMemoryService {
                 );
                 // Record RL outcome: expected to be a good eviction
                 try {
-                    DecisionActionService.get_instance().recordOutcome(
+                    getWorkingMemoryOutcomePort().recordEvictionOutcome(
                         `wm_eviction:${sessionId}`,
                         victim.id,
                         0.7,  // Expected: this was a reasonable eviction
@@ -838,7 +838,7 @@ export class WorkingMemoryService {
         if (evicted) {
             // Regret detected — the evicted item was needed again
             try {
-                DecisionActionService.get_instance().recordOutcome(
+                getWorkingMemoryOutcomePort().recordEvictionOutcome(
                     `wm_eviction:${sessionId}`,
                     itemId,
                     0.7,   // Expected: good eviction

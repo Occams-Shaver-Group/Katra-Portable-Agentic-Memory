@@ -22,6 +22,7 @@ import { ensureMemoryScopePrivateVisibleIds } from '../services/memory/write-sco
 import { get_llm_config_from_db, llmService } from '../services/infrastructure/llm-service.js';
 import { embeddingService } from '../services/infrastructure/embedding-service.js';
 import { registerMissionCognitionIndexProvider } from '../services/mission-cognition/index-registration.js';
+import { registerMemoryPorts } from './adapters/memory-ports.js';
 
 export interface BootstrapOptions {
   /**
@@ -51,6 +52,9 @@ let bootstrapResult: KernelBootstrapResult | null = null;
 let bootstrapInFlight: Promise<KernelBootstrapResult> | null = null;
 
 async function runBootstrap(options: BootstrapOptions): Promise<KernelBootstrapResult> {
+  // Wire Memory Access ports to their real block implementations (idempotent).
+  registerMemoryPorts();
+
   // Register index providers BEFORE connecting: connect_to_mongodb runs
   // runDatabaseMigrations, which invokes every registered provider once.
   const missionCognitionIndexProviderRegistered = registerMissionCognitionIndexProvider();

@@ -99,12 +99,6 @@
       "toArea": "processing"
     },
     {
-      "from": "src/services/memory/working-memory-service.ts",
-      "to": "src/services/processing/decision-action-service.ts",
-      "fromArea": "memory",
-      "toArea": "processing"
-    },
-    {
       "from": "src/services/mission-cognition/resume.ts",
       "to": "src/services/processing/creative-baton-resume.ts",
       "fromArea": "mission-cognition",
