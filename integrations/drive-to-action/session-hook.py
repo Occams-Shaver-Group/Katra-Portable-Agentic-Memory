@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
 """Kolega Code Hook: Action Card Checker — queries Katra for escalated action cards."""
 
-import json, os, re, time
-import httpx
+import os, re, time
+
+try:
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
+except ImportError:
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "sdks" / "python"))
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
 
 KATRA_URL = os.environ.get("KATRA_URL", "http://localhost:3112/mcp")
 KATRA_TOKEN = os.environ.get("KATRA_TOKEN",
     "YOUR_KATRA_TOKEN")
 CACHE_TTL = 300
 
-HEADERS = {
-    "Authorization": "Bearer " + KATRA_TOKEN,
-    "Content-Type": "application/json",
-    "Accept": "application/json, text/event-stream",
-}
-
 _cache = {"cards": [], "timestamp": 0}
+
+
+def base_url(mcp_url: str) -> str:
+    """Turn an MCP endpoint URL (``.../mcp``) into the SDK base URL."""
+    url = mcp_url.rstrip("/")
+    if url.endswith("/mcp"):
+        url = url[: -len("/mcp")]
+    return url
 
 
 def _parse_action_cards(text):
@@ -52,29 +63,12 @@ def _get_action_cards():
         return _cache["cards"]
 
     try:
-        with httpx.Client(timeout=10) as client:
-            client.post(KATRA_URL, json={
-                "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                           "clientInfo": {"name": "hook", "version": "1.0"}},
-            }, headers=HEADERS)
-
-            r = client.post(KATRA_URL, json={
-                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {
-                    "name": "search_memories",
-                    "arguments": {"query": "action_card", "limit": 10},
-                },
-            }, headers=HEADERS)
-
-            m = re.search(r'data: (\{.*\})', r.text)
-            if not m:
-                return _cache.get("cards", [])
-            result = json.loads(m.group(1))
-            text = result.get("result", {}).get("content", [{}])[0].get("text", "")
-            cards = _parse_action_cards(text)
-            _cache = {"cards": cards, "timestamp": time.time()}
-            return cards
+        client = KatraMCPClient(base_url(KATRA_URL), api_key=KATRA_TOKEN, timeout=10)
+        client.initialize()
+        text = client.call_tool_text("search_memories", {"query": "action_card", "limit": 10})
+        cards = _parse_action_cards(text)
+        _cache = {"cards": cards, "timestamp": time.time()}
+        return cards
     except Exception:
         return _cache.get("cards", [])
 

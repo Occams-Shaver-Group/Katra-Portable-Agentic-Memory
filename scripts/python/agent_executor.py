@@ -25,6 +25,24 @@ from urllib.error import URLError
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from authority_matrix import gate_action, can_act_autonomously
 
+try:
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
+except ImportError:
+    import sys as _sys
+    from pathlib import Path as _Path
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "sdks" / "python"))
+    from katra import KatraMCPClient
+    from katra.exceptions import KatraError
+
+
+def _base_url(mcp_url: str) -> str:
+    """Turn an MCP endpoint URL (``.../mcp``) into the SDK base URL."""
+    url = mcp_url.rstrip("/")
+    if url.endswith("/mcp"):
+        url = url[: -len("/mcp")]
+    return url
+
 AGENT_ID = os.environ.get("KATRA_AGENT_ID", "katra")
 STATE_FILE = os.path.expanduser(f"~/.katra/agent-executor-{AGENT_ID}.json")
 PULSE_INTERVAL = 60
@@ -190,20 +208,17 @@ def _check_all_triggers(entity, output, agent_id):
     and error surges — not just survival crises."""
     try:
         import json, time, re
-        from urllib import request as ur
         katla_url = os.environ.get("KATRA_URL", "http://localhost:3112/mcp")
         token = os.environ.get("KATRA_TOKEN", "")
         if not token: return
-        h = {"Content-Type":"application/json","Authorization":f"Bearer {token}","Accept":"application/json, text/event-stream"}
+        client = KatraMCPClient(_base_url(katla_url), api_key=token, timeout=8)
+        client.initialize()
 
         def fetch_tool(name, args={}):
-            body = json.dumps({"jsonrpc":"2.0","id":"hb-"+str(int(time.time())),"method":"tools/call","params":{"name":name,"arguments":args}}).encode()
-            resp = ur.urlopen(ur.Request(katla_url, data=body, headers=h), timeout=8)
-            text = resp.read().decode()
-            m = re.search(r"data: (\{.*\})", text)
-            if not m: return None
-            data = json.loads(m.group(1))
-            return data.get("result",{}).get("content",[{}])[0].get("text","")
+            try:
+                return client.call_tool_text(name, args)
+            except KatraError:
+                return None
 
         triggers = []
 
@@ -279,9 +294,8 @@ def _check_all_triggers(entity, output, agent_id):
         for t in triggers:
             # Store action card
             card = json.dumps({"type":"action_card","reason":f"[{t['category']}] {t['detail']}","severity":t["severity"],"suggested_prompt":f"Autonomous heartbeat on {entity}: {t['detail']}. Context: {output[:200]}","driver":t["category"]})
-            card_body = json.dumps({"jsonrpc":"2.0","id":"card-"+str(int(time.time())),"method":"tools/call","params":{"name":"store_memory","arguments":{"content":card,"category":"event","source":"autonomous-pipeline","confidence":0.95,"tags":["autonomous","heartbeat",f"trigger:{t['category']}"]}}}).encode()
-            try: ur.urlopen(ur.Request(katla_url, data=card_body, headers=h), timeout=5)
-            except: pass
+            try: client.call_tool("store_memory", {"content":card,"category":"event","source":"autonomous-pipeline","confidence":0.95,"tags":["autonomous","heartbeat",f"trigger:{t['category']}"]})
+            except Exception: pass
 
             # Auto-start session for critical/urgent triggers
             if t["severity"] in ("critical", "urgent") and t["category"] == "memory_integrity":
