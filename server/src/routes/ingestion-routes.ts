@@ -5,7 +5,8 @@ import { dispatch_service, DispatchContext } from '../services/processing/dispat
 import { getSessionIngestionService } from '../services/processing/session-ingestion-service.js';
 import { getTenantContext } from '../database/tenant-context.js';
 import { create_rate_limiter } from '../middleware/rate-limit.js';
-import { DEFAULT_USER_ID } from '../services/memory/memory-scope-service.js';
+import { getCaller } from '../utils/caller-identity.js';
+import { resolveWriteScope } from '../services/memory/write-scope-policy.js';
 
 export const create_ingestion_routes = (): Hono => {
   const router = new Hono();
@@ -56,20 +57,46 @@ export const create_ingestion_routes = (): Hono => {
         }, 400);
       }
 
-      const userId = DEFAULT_USER_ID;
+      // F1: caller-bound identity enforcement for ingestion writes.
+      // Untrusted callers may only ingest for their own user_id; trusted
+      // callers (loopback / admin key) may ingest for any user.
+      const caller = getCaller();
+      const requestedUserId =
+        typeof body.user_id === 'string' && body.user_id.trim()
+          ? body.user_id.trim()
+          : undefined;
+      if (!caller.trusted && requestedUserId && requestedUserId !== caller.user_id) {
+        return c.json({
+          success: false,
+          error: `Forbidden: caller '${caller.user_id}' may not ingest for user '${requestedUserId}'`
+        }, 403);
+      }
+
+      // F2: write-scope policy — non-personal writes default to the shared
+      // scope ('my-team') unless the caller opts out with `private: true`.
+      const scope = resolveWriteScope({
+        caller,
+        kind: 'event',
+        requested: {
+          user_id: requestedUserId,
+          shared_id: typeof body.shared_id === 'string' ? body.shared_id : undefined,
+          private: body.private === true
+        }
+      });
+      const userId = scope.user_id;
       const tenantCtx = getTenantContext();
       // Build extraction context
       const extraction_context: ExtractionContext = {
         session_id: body.session_id,
         user_id: userId,
-        shared_id: body.shared_id,
+        shared_id: scope.shared_id ?? undefined,
         timestamp: new Date(),
         conversation_history: body.conversation_history || [],
         current_entities: body.current_entities || [],
         extraction_focus: body.extraction_focus
       };
 
-      console.log(`🔄 Starting ingestion (${Date.now() - startTime}ms): session ${body.session_id}, user ${userId}${body.shared_id ? ', shared ' + body.shared_id : ''}`);
+      console.log(`🔄 Starting ingestion (${Date.now() - startTime}ms): session ${body.session_id}, user ${userId}${scope.shared_id ? ', shared ' + scope.shared_id : ''}`);
       console.log(`📄 Input text length: ${body.input_text.length} characters`);
 
       // Phase 1: Extract structured data from input with timeout protection
@@ -242,20 +269,46 @@ export const create_ingestion_routes = (): Hono => {
         
         try {
           // Validate individual input
-          if (!input.input_text || !input.session_id || !input.user_id) {
+          if (!input.input_text || !input.session_id) {
             results.push({
               index: i,
               success: false,
-              error: 'Missing required fields: input_text, session_id, user_id'
+              error: 'Missing required fields: input_text, session_id'
             });
             continue;
           }
 
+          // F1: caller-bound identity enforcement per item.
+          const caller = getCaller();
+          const requestedUserId =
+            typeof input.user_id === 'string' && input.user_id.trim()
+              ? input.user_id.trim()
+              : undefined;
+          if (!caller.trusted && requestedUserId && requestedUserId !== caller.user_id) {
+            results.push({
+              index: i,
+              success: false,
+              error: `Forbidden: caller '${caller.user_id}' may not ingest for user '${requestedUserId}'`
+            });
+            continue;
+          }
+
+          // F2: write-scope policy per item.
+          const scope = resolveWriteScope({
+            caller,
+            kind: 'event',
+            requested: {
+              user_id: requestedUserId,
+              shared_id: typeof input.shared_id === 'string' ? input.shared_id : undefined,
+              private: input.private === true
+            }
+          });
+
           // Build contexts
           const extraction_context: ExtractionContext = {
             session_id: input.session_id,
-            user_id: input.user_id,
-            shared_id: input.shared_id,
+            user_id: scope.user_id,
+            shared_id: scope.shared_id ?? undefined,
             timestamp: new Date(),
             conversation_history: input.conversation_history || [],
             current_entities: input.current_entities || [],
@@ -463,16 +516,21 @@ export const create_ingestion_routes = (): Hono => {
   // Trigger Session session log ingestion
   router.post('/sessions/ingest', create_rate_limiter({ keyPrefix: 'ingest_sessions', max: 20, windowMs: 60_000 }), async (c) => {
     try {
-      // Resolve user_id from tenant context (multi-tenant) or explicit request body field
-      const tenantCtx = getTenantContext();
+      // F1: caller-bound identity — untrusted callers may only ingest their
+      // own sessions; trusted callers (loopback / admin key) may name a user.
+      const caller = getCaller();
       const body = await c.req.json().catch(() => ({}));
-      const userId = DEFAULT_USER_ID;
-      if (!userId) {
+      const requestedUserId =
+        typeof body.user_id === 'string' && body.user_id.trim()
+          ? body.user_id.trim()
+          : undefined;
+      if (!caller.trusted && requestedUserId && requestedUserId !== caller.user_id) {
         return c.json({
           success: false,
-          error: 'user_id is required: provide it in the request body or authenticate with a tenant API key',
-        }, 400);
+          error: `Forbidden: caller '${caller.user_id}' may not ingest for user '${requestedUserId}'`
+        }, 403);
       }
+      const userId = caller.trusted && requestedUserId ? requestedUserId : caller.user_id;
 
       const service = getSessionIngestionService();
       const result = await service.ingestNewSessions(userId);
