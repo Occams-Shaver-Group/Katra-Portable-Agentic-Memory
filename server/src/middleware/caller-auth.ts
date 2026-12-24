@@ -22,10 +22,10 @@ import {
   resolveCallerIdentity,
   validateKatraKey,
   isKatraAuthConfigured,
-} from '../utils/api-key-manager.js';
-import { getCaller, runWithCaller, type CallerIdentity } from '../utils/caller-identity.js';
-import { isMultiTenant, runWithTenant } from '../database/tenant-context.js';
-import { resolveTenant } from '../services/integration/tenant-service.js';
+} from '../kernel/auth/api-key-manager.js';
+import { getCaller, runWithCaller, type CallerIdentity } from '../kernel/auth/caller-identity.js';
+import { isMultiTenant, runWithTenant } from '../kernel/tenant/tenant-context.js';
+import { resolveTenant } from '../kernel/tenant/tenant-service.js';
 
 /**
  * Paths exempt from API-key auth (health checks, read-only dashboard data).
