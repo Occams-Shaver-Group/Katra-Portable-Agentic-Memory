@@ -1,0 +1,523 @@
+{
+  "generated_from": "server/src",
+  "rules": [
+    "database -> authority",
+    "database -> code-graph",
+    "database -> infrastructure",
+    "database -> integration",
+    "database -> memory",
+    "database -> mission-cognition",
+    "database -> orchestration",
+    "database -> processing",
+    "database -> vault",
+    "mcp-server -> routes",
+    "memory -> integration",
+    "memory -> mission-cognition",
+    "memory -> processing",
+    "memory -> vault",
+    "middleware -> authority",
+    "middleware -> code-graph",
+    "middleware -> infrastructure",
+    "middleware -> integration",
+    "middleware -> memory",
+    "middleware -> mission-cognition",
+    "middleware -> orchestration",
+    "middleware -> processing",
+    "middleware -> vault",
+    "mission-cognition -> memory",
+    "mission-cognition -> processing",
+    "routes -> database",
+    "routes -> infrastructure",
+    "routes -> memory",
+    "routes -> mission-cognition",
+    "routes -> processing",
+    "utils -> authority",
+    "utils -> code-graph",
+    "utils -> database",
+    "utils -> infrastructure",
+    "utils -> integration",
+    "utils -> memory",
+    "utils -> middleware",
+    "utils -> mission-cognition",
+    "utils -> orchestration",
+    "utils -> processing",
+    "utils -> routes",
+    "utils -> vault"
+  ],
+  "violations": [
+    {
+      "from": "src/database/index-management.ts",
+      "to": "src/services/processing/self-model-collections.ts",
+      "fromArea": "database",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/database/migrations.ts",
+      "to": "src/services/processing/self-model-service.ts",
+      "fromArea": "database",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/middleware/caller-auth.ts",
+      "to": "src/services/integration/tenant-service.ts",
+      "fromArea": "middleware",
+      "toArea": "integration"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/database/index-management.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/database/redis-connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/infrastructure/agent-identity.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/infrastructure/embedding-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/infrastructure/llm-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/memory/episodic-event-manager.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/memory/memory-scope-service.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/processing/background-processor.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/processing/extraction-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/admin-routes.ts",
+      "to": "src/services/processing/sleep-consolidation-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/asset-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/asset-routes.ts",
+      "to": "src/services/infrastructure/content-hash-utils.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/asset-routes.ts",
+      "to": "src/services/infrastructure/s3-asset-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/asset-routes.ts",
+      "to": "src/services/memory/memory-scope-service.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/activation-service.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/baton-service.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/collections.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/index.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/mission-state-service.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/cognition-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/scheduler-mode.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/graph-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/health-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/health-routes.ts",
+      "to": "src/database/redis-connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/health-routes.ts",
+      "to": "src/services/infrastructure/embedding-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/health-routes.ts",
+      "to": "src/services/infrastructure/llm-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/health-routes.ts",
+      "to": "src/services/infrastructure/memory-integrity.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/index.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/mission-cognition/scheduler-mode.ts",
+      "fromArea": "routes",
+      "toArea": "mission-cognition"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/cognitive-mode-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/cognitive-team-collections.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/creative-baton-collections.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/creative-baton-compiler.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/descriptor-space.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/focused-consolidation-collections.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/focused-consolidation-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/idea-archive-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/imagination-collections.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/imagination-experiments.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/imagination-metrics-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/imagination-dashboard-routes.ts",
+      "to": "src/services/processing/inheritance-envelope.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/ingestion-routes.ts",
+      "to": "src/database/tenant-context.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/ingestion-routes.ts",
+      "to": "src/services/memory/write-scope-policy.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/ingestion-routes.ts",
+      "to": "src/services/processing/dispatch-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/ingestion-routes.ts",
+      "to": "src/services/processing/extraction-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/ingestion-routes.ts",
+      "to": "src/services/processing/session-ingestion-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/database/redis-connection.ts",
+      "fromArea": "routes",
+      "toArea": "database"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/infrastructure/content-hash-utils.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/infrastructure/database-optimization-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/infrastructure/llm-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/infrastructure/temporal-pattern-detector.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/memory/memory-scope-service.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/memory/working-memory-service.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/memory/write-scope-policy.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/processing/learning-feedback-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/memory-routes.ts",
+      "to": "src/services/processing/time-block-summarizer.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/recall-routes.ts",
+      "to": "src/services/infrastructure/query-orchestration-service.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/recall-routes.ts",
+      "to": "src/services/memory/memory-manager.ts",
+      "fromArea": "routes",
+      "toArea": "memory"
+    },
+    {
+      "from": "src/routes/recall-routes.ts",
+      "to": "src/services/processing/context-synthesis-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/routes/reflection-routes.ts",
+      "to": "src/services/infrastructure/reflection-store.ts",
+      "fromArea": "routes",
+      "toArea": "infrastructure"
+    },
+    {
+      "from": "src/routes/reflection-routes.ts",
+      "to": "src/services/processing/sleep-consolidation-service.ts",
+      "fromArea": "routes",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/services/memory/episodic-event-manager.ts",
+      "to": "src/services/integration/agmt-affect-client.ts",
+      "fromArea": "memory",
+      "toArea": "integration"
+    },
+    {
+      "from": "src/services/memory/episodic-event-manager.ts",
+      "to": "src/services/processing/affect-engine.ts",
+      "fromArea": "memory",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/services/memory/episodic-event-manager.ts",
+      "to": "src/services/processing/background-processor.ts",
+      "fromArea": "memory",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/services/memory/episodic-event-manager.ts",
+      "to": "src/services/processing/valence-tagger.ts",
+      "fromArea": "memory",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/services/memory/episodic-event-manager.ts",
+      "to": "src/services/vault/denylist.ts",
+      "fromArea": "memory",
+      "toArea": "vault"
+    },
+    {
+      "from": "src/services/memory/memory-manager.ts",
+      "to": "src/services/processing/memory-decay-service.ts",
+      "fromArea": "memory",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/services/memory/memory-synthesis-service.ts",
+      "to": "src/services/vault/denylist.ts",
+      "fromArea": "memory",
+      "toArea": "vault"
+    },
+    {
+      "from": "src/services/memory/prospective-memory-service.ts",
+      "to": "src/services/vault/denylist.ts",
+      "fromArea": "memory",
+      "toArea": "vault"
+    },
+    {
+      "from": "src/services/memory/working-memory-service.ts",
+      "to": "src/services/processing/decision-action-service.ts",
+      "fromArea": "memory",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/services/mission-cognition/resume.ts",
+      "to": "src/services/processing/creative-baton-resume.ts",
+      "fromArea": "mission-cognition",
+      "toArea": "processing"
+    },
+    {
+      "from": "src/utils/api-key-manager.ts",
+      "to": "src/database/connection.ts",
+      "fromArea": "utils",
+      "toArea": "database"
+    },
+    {
+      "from": "src/utils/caller-identity.ts",
+      "to": "src/services/memory/memory-scope-service.ts",
+      "fromArea": "utils",
+      "toArea": "memory"
+    }
+  ]
+}

@@ -78,6 +78,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Architecture boundaries (baseline)
+        run: npm run lint:boundaries
+
       # ── Unit + security tests (ITER-11, WS-5 item 4) ────────────────────
       # These are the commands the imagination feature's own success criteria
       # are stated against, and they run WITHOUT a MongoDB server or a model
