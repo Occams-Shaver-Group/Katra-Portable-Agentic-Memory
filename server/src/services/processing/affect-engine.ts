@@ -28,7 +28,7 @@
  */
 
 import { get_database } from '../../database/connection.js';
-import { ValenceTagger } from './valence-tagger.js';
+import { ValenceTagger } from '../../kernel/affect/valence-tagger.js';
 
 /** The anchor the identity's arousal is normalised against (AFFECT-6). */
 export const AFFECT_ENGINE_VERSION = 'katra-affect-2';

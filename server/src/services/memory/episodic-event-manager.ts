@@ -17,10 +17,10 @@ import {
 } from '../../kernel/scheduler/leader-lease.js';
 import { llmService } from '../infrastructure/llm-service.js';
 import type { Db, Collection } from 'mongodb';
-import { ValenceTagger } from '../processing/valence-tagger.js';
+import { ValenceTagger } from '../../kernel/affect/valence-tagger.js';
 import { affectEngine, stimulusFromContent } from '../processing/affect-engine.js';
 import { pinAffect } from '../integration/agmt-affect-client.js';
-import { assertVaultCollectionAllowed } from '../vault/denylist.js';
+import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
 import { propositionOf, type Proposition } from './proposition-key.js';
 import { episodicPropositionFilter, buildEpisodicMergeUpdate } from './proposition-merge.js';
 

@@ -13,7 +13,7 @@
 
 import { Db, ObjectId } from 'mongodb';
 import { llmService } from '../infrastructure/llm-service.js';
-import { assertVaultCollectionAllowed } from '../vault/denylist.js';
+import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
 
 export interface MissionTask {
   id: string;

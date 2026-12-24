@@ -11,7 +11,7 @@
  */
 
 import { Db } from 'mongodb';
-import { assertVaultCollectionAllowed } from '../vault/denylist.js';
+import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
 import { buildScopeFilter } from './memory-scope-service.js';
 
 /** Resolve the scope user id defensively; undefined makes buildScopeFilter fall back to the default user. */
