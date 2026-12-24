@@ -23,6 +23,11 @@ import { assertVaultCollectionAllowed } from '../vault/denylist.js';
 import { capExtractionFanOut } from './extraction-fanout.js';
 import { nextCursor, planExtractionDelta } from './extraction-delta.js';
 import { sweepActiveMissions, triggerSweepIntervalMs } from '../mission-cognition/mission-trigger-sweep.js';
+import { DEFAULT_LEASE_TTL_SECONDS } from '../../kernel/scheduler/leader-lease.js';
+
+// Stable per-process identifier for processing_log rows. Lease ownership is a
+// random per-acquire token from the kernel lease API, never a PID.
+const PROCESSOR_ID = `pid-${process.pid}`;
 
 export class BackgroundProcessor {
   private static instance: BackgroundProcessor;
@@ -230,8 +235,8 @@ export class BackgroundProcessor {
             }
 
             if (useFullExtraction) {
-              await this.processEvent(event);
-              processedCount++;
+              const didProcess = await this.processEvent(event);
+              if (didProcess) processedCount++;
             } else {
               await this.processSystemEvent(event);
               triagedCount++;
@@ -348,7 +353,7 @@ export class BackgroundProcessor {
   /**
    * Process a single episodic event with distributed locking and idempotency
    */
-  private async processEvent(event: any): Promise<void> {
+  private async processEvent(event: any): Promise<boolean> {
     const eventId = event.id || event._id?.toString();
     const sessionId = event.session_id;
     const userId = event.user_id;
@@ -377,18 +382,22 @@ export class BackgroundProcessor {
       throw new Error(`Event missing required fields: id=${!!eventId}, session=${!!sessionId}, user=${!!userId}, contentHash=${!!contentHash}`);
     }
 
-    // Acquire processing lock using the episodic event manager's lock system
+    // Acquire processing lease through the episodic event manager's kernel lease API
     const episodicManager = getEpisodicEventManager();
     const lockKey = `processing:${sessionId}:${contentHash}`;
-    
-    // Use the internal lock manager from episodic event manager
-    const lockManager = (episodicManager as any).lockManager;
-    const lockAcquired = await lockManager.acquireLock(lockKey, 300); // 5 minutes
-    
-    if (!lockAcquired) {
-      console.log(`⏭️ Event ${eventId} already being processed by another instance, skipping`);
-      return;
+    const lease = await episodicManager.acquireLease(lockKey, DEFAULT_LEASE_TTL_SECONDS);
+
+    if (!lease.acquired) {
+      if (lease.reason === 'unavailable') {
+        console.warn(
+          `⚠️ Extraction stalled for event ${eventId}: Redis unavailable, processing lease cannot be acquired — event remains queued`
+        );
+      } else {
+        console.log(`⏭️ Event ${eventId} already being processed by another instance, skipping`);
+      }
+      return false;
     }
+    const leaseToken = lease.token;
 
     try {
       // Check if processing was completed by another process while we were waiting
@@ -398,7 +407,7 @@ export class BackgroundProcessor {
         const currentEvent = await db.collection('episodic_events').findOne({ id: eventId });
         if (currentEvent?.metadata?.processed === true) {
           console.log(`✅ Event ${eventId} was already processed by another instance`);
-          return;
+          return true;
         }
       } catch (error) {
         console.warn('⚠️ Could not check current event status, proceeding with processing');
@@ -428,7 +437,7 @@ export class BackgroundProcessor {
                 reason: 'idempotency_dedup'
               }
             }).catch(() => {});
-            return;
+            return true;
           }
           if (existingProcessingLog.status === 'processing') {
             console.log(`♻️ Event ${eventId} has stale processing entry, clearing and retrying`);
@@ -480,7 +489,7 @@ export class BackgroundProcessor {
           dispatch_summary: { operations_completed: 0, operations_failed: 0 },
         });
       }
-      return;
+      return true;
     }
 
     // Build extraction context with conversation history
@@ -556,7 +565,7 @@ export class BackgroundProcessor {
           dispatch_summary: { operations_completed: 0, operations_failed: 0 }
         });
       }
-      return;
+      return true;
     }
 
     // Resolve extracted entities to canonical IDs to reduce duplication
@@ -671,9 +680,11 @@ export class BackgroundProcessor {
         }
       });
     }
+
+      return true;
     } finally {
-      // Always release the processing lock
-      await lockManager.releaseLock(lockKey);
+      // Always release the processing lease we acquired
+      await episodicManager.releaseLease(lockKey, leaseToken);
     }
   }
 
@@ -1111,9 +1122,11 @@ export class BackgroundProcessor {
         let made_progress = 0;
         for (const event of unprocessedEvents) {
           try {
-            await this.processEvent(event);
-            results.processed++;
-            made_progress++;
+            const didProcess = await this.processEvent(event);
+            if (didProcess) {
+              results.processed++;
+              made_progress++;
+            }
           } catch (error) {
             results.failed++;
             made_progress++;
@@ -1216,7 +1229,7 @@ export class BackgroundProcessor {
         session_id: sessionId,
         status: 'processing',
         started_at: new Date(),
-        processor_id: `proc-${process.pid}`
+        processor_id: PROCESSOR_ID
       });
     } catch (error) {
       // Don't fail processing if we can't create log entry, just warn

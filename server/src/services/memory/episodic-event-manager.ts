@@ -9,6 +9,12 @@
 import { createHash, randomUUID } from 'crypto';
 import { get_database } from '../../database/connection.js';
 import { get_redis_client } from '../../database/redis-connection.js';
+import {
+  tryAcquireLease,
+  releaseLease,
+  DEFAULT_LEASE_TTL_SECONDS,
+  type LockAcquireResult,
+} from '../../kernel/scheduler/leader-lease.js';
 import { llmService } from '../infrastructure/llm-service.js';
 import type { Db, Collection } from 'mongodb';
 import { ValenceTagger } from '../processing/valence-tagger.js';
@@ -71,48 +77,20 @@ class CascadeDetector {
 }
 
 /**
- * Redis-based Distributed Lock Manager
- * Uses SET NX EX for atomic lock acquisition and safe release.
+ * Distributed lease adapter — delegates to the kernel lease API.
+ * Every acquire carries a random per-acquire token; release is atomic
+ * compare-and-delete (Lua), so no PID ownership and no GET-then-DEL race.
  */
 class RedisLockManager {
-  private processorId: string;
-
-  constructor() {
-    this.processorId = `proc-${process.pid}`;
+  async acquireLease(
+    lockKey: string,
+    ttlSeconds: number = DEFAULT_LEASE_TTL_SECONDS,
+  ): Promise<LockAcquireResult> {
+    return tryAcquireLease(lockKey, ttlSeconds);
   }
 
-  /**
-   * Acquire a distributed lock via Redis SET NX EX
-   */
-  async acquireLock(lockKey: string, ttlSeconds: number = 300): Promise<boolean> {
-    const client = await get_redis_client();
-    if (!client) {
-      console.warn('⚠️ Redis unavailable, cannot acquire distributed lock');
-      return false;
-    }
-    try {
-      const result = await client.set(lockKey, this.processorId, { NX: true, EX: ttlSeconds });
-      return result === 'OK';
-    } catch (error) {
-      console.error('❌ Redis lock acquisition failed:', error);
-      return false;
-    }
-  }
-
-  /**
-   * Release a distributed lock safely (only if we own it)
-   */
-  async releaseLock(lockKey: string): Promise<void> {
-    const client = await get_redis_client();
-    if (!client) return;
-    try {
-      const current = await client.get(lockKey);
-      if (current === this.processorId) {
-        await client.del(lockKey);
-      }
-    } catch (error) {
-      console.error('❌ Redis lock release failed:', error);
-    }
+  async releaseLease(lockKey: string, token: string): Promise<boolean> {
+    return releaseLease(lockKey, token);
   }
 
   destroy(): void {
@@ -215,6 +193,24 @@ export class EpisodicEventManager {
     if (this.processingDebounceTimer) {
       clearTimeout(this.processingDebounceTimer);
     }
+  }
+
+  /**
+   * Acquire a distributed lease. Typed so callers can tell "held" from
+   * "Redis unavailable" instead of collapsing both into a boolean.
+   */
+  async acquireLease(
+    lockKey: string,
+    ttlSeconds: number = DEFAULT_LEASE_TTL_SECONDS,
+  ): Promise<LockAcquireResult> {
+    return this.lockManager.acquireLease(lockKey, ttlSeconds);
+  }
+
+  /**
+   * Release a distributed lease (atomic compare-and-delete on the token).
+   */
+  async releaseLease(lockKey: string, token: string): Promise<boolean> {
+    return this.lockManager.releaseLease(lockKey, token);
   }
 
   /**
@@ -487,9 +483,10 @@ export class EpisodicEventManager {
   ): Promise<StoredEpisodicEvent> {
     const lockKey = `event_insert:${event.session_id}:${event.content_hash}`;
     
-    // Acquire distributed lock for this content hash
-    const lockAcquired = await this.lockManager.acquireLock(lockKey, 60); // 1 minute lock
-    if (!lockAcquired) {
+    // Acquire distributed lease for this content hash (random token per acquire)
+    const lease = await this.lockManager.acquireLease(lockKey, 60); // 1 minute lease
+    const leaseToken = lease.acquired ? lease.token : null;
+    if (!lease.acquired) {
       console.log(`⏳ Another process is creating event with same content hash, checking for result...`);
       
       // Wait a bit and check if the event was created by the other process
@@ -566,8 +563,10 @@ export class EpisodicEventManager {
       throw new Error(`Failed to insert event after ${maxAttempts} attempts`);
       
     } finally {
-      // Always release the lock
-      await this.lockManager.releaseLock(lockKey);
+      // Always release the lease if we hold one (atomic compare-and-delete)
+      if (leaseToken) {
+        await this.lockManager.releaseLease(lockKey, leaseToken);
+      }
     }
   }
 
