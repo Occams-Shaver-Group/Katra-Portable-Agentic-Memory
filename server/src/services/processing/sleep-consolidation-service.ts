@@ -47,6 +47,7 @@ const BATCH_CONFIG = {
 export class SleepConsolidationService {
   private static instance: SleepConsolidationService;
   private timers: Map<string, NodeJS.Timeout> = new Map();
+  private heartbeatInterval: NodeJS.Timeout | null = null;
   private processing = false;
   private store = ReflectionStore.get_instance();
 
@@ -81,7 +82,10 @@ export class SleepConsolidationService {
     this.checkAndRunOverdue().catch((err) =>
       console.error('❌ checkAndRunOverdue failed:', err)
     );
-    setInterval(() => {
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+    }
+    this.heartbeatInterval = setInterval(() => {
       this.checkAndRunOverdue().catch((err) =>
         console.error('❌ checkAndRunOverdue failed:', err)
       );
@@ -310,6 +314,10 @@ export class SleepConsolidationService {
   }
 
   stop(): void {
+    if (this.heartbeatInterval) {
+      clearInterval(this.heartbeatInterval);
+      this.heartbeatInterval = null;
+    }
     for (const [key, timer] of this.timers) {
       clearTimeout(timer);
       clearInterval(timer);

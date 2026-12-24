@@ -45,12 +45,59 @@ import { ensureApiKeys, ensureClientKeys, logGeneratedKeys } from './utils/api-k
 import { ensureMemoryScopePrivateVisibleIds } from './services/memory/write-scope-policy.js';
 import { createCallerAuthMiddleware } from './middleware/caller-auth.js';
 import { getAgentIdentityName } from './services/infrastructure/agent-identity.js';
+import { registerLoop, startRegisteredLoops, stopRegisteredLoops } from './kernel/scheduler/registry.js';
 
 dotenv.config();
 
 const PORT = parseInt(process.env.PORT || '9002');
 const MCP_PORT = parseInt(process.env.MCP_PORT || '3100');
 const HOST = process.env.HOST || '0.0.0.0';
+
+function isDisableFlagSet(name: string): boolean {
+  const value = process.env[name];
+  return value === '1' || value === 'true';
+}
+
+export function registerDefaultLoops(): void {
+  const bgProcessor = BackgroundProcessor.get_instance();
+  const sleepService = SleepConsolidationService.get_instance();
+  const executive = AutonomousExecutive.get_instance();
+
+  registerLoop({
+    name: 'background-processor',
+    // Existing flag semantics: only the exact string 'true' disabled it.
+    enabled: () => process.env.KATRA_DISABLE_BACKGROUND_PROCESSOR !== 'true',
+    start: async () => {
+      // Restore ACC state from database before starting processing
+      try {
+        const { DecisionActionService } = await import('./services/processing/decision-action-service.js');
+        await DecisionActionService.get_instance().restoreFromDB();
+      } catch { /* non-critical */ }
+      bgProcessor.start(30000); // 30 second interval
+    },
+    stop: () => bgProcessor.stop(),
+  });
+
+  registerLoop({
+    name: 'sleep-consolidation',
+    enabled: () => !isDisableFlagSet('KATRA_DISABLE_SLEEP_CONSOLIDATION'),
+    start: () => {
+      sleepService.schedule({
+        daily:  { hour: 2, minute: 0 },            // 2:00 AM daily
+        weekly: { dayOfWeek: 0, hour: 3, minute: 0 },  // Sunday 3:00 AM
+        monthly:{ dayOfMonth: 1, hour: 4, minute: 0 }, // 1st of month 4:00 AM
+      });
+    },
+    stop: () => sleepService.stop(),
+  });
+
+  registerLoop({
+    name: 'autonomous-executive',
+    enabled: () => !isDisableFlagSet('KATRA_DISABLE_AUTONOMOUS_EXECUTIVE'),
+    start: () => executive.start(),
+    stop: () => executive.stop(),
+  });
+}
 
 async function main() {
   // Connect to MongoDB with retry (handles Pi5 cold-start race where
@@ -119,30 +166,15 @@ async function main() {
     console.log('  Embeddings: ⚠️ unavailable (keyword search only)');
   }
 
-  // Start background processor (can be disabled via env var)
-  const bgProcessor = BackgroundProcessor.get_instance();
-  if (process.env.KATRA_DISABLE_BACKGROUND_PROCESSOR === 'true') {
+  // Start kernel-owned scheduled loops (background processor, sleep
+  // consolidation, autonomous executive). Mission trigger sweep is still
+  // started inside BackgroundProcessor. KATRA_DISABLE_SCHEDULERS is the
+  // global kill switch; each loop also honours its own disable flag.
+  registerDefaultLoops();
+  const loopStatus = await startRegisteredLoops();
+  if (!loopStatus['background-processor'] && process.env.KATRA_DISABLE_BACKGROUND_PROCESSOR === 'true') {
     console.log('⏸️ Background processor disabled via KATRA_DISABLE_BACKGROUND_PROCESSOR=true');
-  } else {
-    // Restore ACC state from database before starting processing
-    try {
-      const { DecisionActionService } = await import('./services/processing/decision-action-service.js');
-      await DecisionActionService.get_instance().restoreFromDB();
-    } catch { /* non-critical */ }
-    bgProcessor.start(30000); // 30 second interval
   }
-
-  // Start sleep consolidation service
-  const sleepService = SleepConsolidationService.get_instance();
-  sleepService.schedule({
-    daily:  { hour: 2, minute: 0 },            // 2:00 AM daily
-    weekly: { dayOfWeek: 0, hour: 3, minute: 0 },  // Sunday 3:00 AM
-    monthly:{ dayOfMonth: 1, hour: 4, minute: 0 }, // 1st of month 4:00 AM
-  });
-
-  // Start autonomous executive loop (self-initiated decision-action)
-  const executive = AutonomousExecutive.get_instance();
-  executive.start();
 
   // ── REST API Server (Hono) ──
   const app = new Hono();
@@ -219,9 +251,7 @@ async function main() {
   // Graceful shutdown
   const shutdown = async (signal: string) => {
     console.log(`\n${signal} received, shutting down...`);
-    bgProcessor.stop();
-    sleepService.stop();
-    executive.stop();
+    await stopRegisteredLoops();
     // ITER-4: procedural observations are batched before they reach the store,
     // so land the pending ones before the process goes away. The flush never
     // rejects and reports what did not make it, so a failed shutdown flush is
