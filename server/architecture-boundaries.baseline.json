@@ -153,48 +153,6 @@
       "toArea": "memory"
     },
     {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/database/connection.ts",
-      "fromArea": "routes",
-      "toArea": "database"
-    },
-    {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/services/mission-cognition/activation-service.ts",
-      "fromArea": "routes",
-      "toArea": "mission-cognition"
-    },
-    {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/services/mission-cognition/baton-service.ts",
-      "fromArea": "routes",
-      "toArea": "mission-cognition"
-    },
-    {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/services/mission-cognition/collections.ts",
-      "fromArea": "routes",
-      "toArea": "mission-cognition"
-    },
-    {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/services/mission-cognition/index.ts",
-      "fromArea": "routes",
-      "toArea": "mission-cognition"
-    },
-    {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/services/mission-cognition/mission-state-service.ts",
-      "fromArea": "routes",
-      "toArea": "mission-cognition"
-    },
-    {
-      "from": "src/routes/cognition-dashboard-routes.ts",
-      "to": "src/services/mission-cognition/scheduler-mode.ts",
-      "fromArea": "routes",
-      "toArea": "mission-cognition"
-    },
-    {
       "from": "src/routes/health-routes.ts",
       "to": "src/services/infrastructure/embedding-service.ts",
       "fromArea": "routes",
