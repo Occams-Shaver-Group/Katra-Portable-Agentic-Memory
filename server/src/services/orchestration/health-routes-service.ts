@@ -18,6 +18,10 @@ import {
   is_database_connected,
   is_redis_healthy,
 } from '../../kernel/observability/health-service.js';
+import {
+  getLeaderLeaseStatus,
+  getLoopStatus,
+} from '../../kernel/scheduler/registry.js';
 
 /** Result envelope returned by the service function (status + response body). */
 export interface HealthRouteResult<T = any> {
@@ -48,6 +52,10 @@ export async function getHealthReport(): Promise<HealthRouteResult> {
       version: '1.0.0',
       memory_integrity: integrityReport,
       connectors: await getConnectorHealthSummary(),
+      scheduler: {
+        loops: getLoopStatus(),
+        leader: getLeaderLeaseStatus(),
+      },
     },
   };
 }

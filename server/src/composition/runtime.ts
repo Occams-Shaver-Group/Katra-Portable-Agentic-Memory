@@ -10,9 +10,12 @@
 import { close_connection } from '../kernel/platform/connection.js';
 import { close_redis_connection } from '../kernel/platform/redis-connection.js';
 import {
+  getLeaderLeaseStatus,
   registerLoop,
   startRegisteredLoops,
   stopRegisteredLoops,
+  type LeaderLeaseOptions,
+  type LeaderLeaseStatus,
 } from '../kernel/scheduler/registry.js';
 import { BackgroundProcessor } from '../services/processing/background-processor.js';
 import { SleepConsolidationService } from '../services/processing/sleep-consolidation-service.js';
@@ -25,6 +28,25 @@ import {
 } from './bootstrap.js';
 
 export { startRegisteredLoops, stopRegisteredLoops };
+
+export const SCHEDULER_LEADER_LEASE_KEY = 'katra:scheduler:leader';
+
+function parsePositiveInt(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value <= 0) return undefined;
+  return value;
+}
+
+export function schedulerLeaderLeaseOptions(): LeaderLeaseOptions | undefined {
+  const disable = (process.env.KATRA_DISABLE_LEADER_LEASE ?? '').trim().toLowerCase();
+  if (disable === '1' || disable === 'true') return undefined;
+  const key = (process.env.KATRA_SCHEDULER_LEASE_KEY ?? '').trim() || SCHEDULER_LEADER_LEASE_KEY;
+  const ttlSeconds = parsePositiveInt(process.env.KATRA_SCHEDULER_LEASE_TTL_SECONDS);
+  return ttlSeconds !== undefined ? { key, ttlSeconds } : { key };
+}
 
 function isDisableFlagSet(name: string): boolean {
   const value = process.env[name];
@@ -79,6 +101,7 @@ export interface RuntimeHandle {
   shutdown: () => Promise<void>;
   bootstrap: KernelBootstrapResult;
   loopStatus: Record<string, boolean>;
+  leaderLease: LeaderLeaseStatus;
 }
 
 export interface RuntimeOptions extends BootstrapOptions {}
@@ -92,7 +115,10 @@ export async function startRuntime(options: RuntimeOptions = {}): Promise<Runtim
   const bootstrap = await bootstrapKernel(options);
 
   registerDefaultLoops();
-  const loopStatus = await startRegisteredLoops();
+  const lease = schedulerLeaderLeaseOptions();
+  const loopStatus = lease
+    ? await startRegisteredLoops({ leaderLease: lease })
+    : await startRegisteredLoops();
 
   let shutdownPromise: Promise<void> | null = null;
 
@@ -129,5 +155,6 @@ export async function startRuntime(options: RuntimeOptions = {}): Promise<Runtim
   handle.shutdown = shutdown;
   handle.bootstrap = bootstrap;
   handle.loopStatus = loopStatus;
+  handle.leaderLease = getLeaderLeaseStatus();
   return handle;
 }
