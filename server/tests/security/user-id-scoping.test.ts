@@ -467,7 +467,8 @@ describe('Security: imagination engine scoping (seeds + archive)', () => {
     // The identity comes from the resolved caller, never from the arguments.
     expect(src).toContain('resolveScopedUserId(caller, input.user_id)');
     expect(src).toMatch(/const userId = resolveScopedUserId\(caller, input\.user_id\);/);
-    expect(src).toMatch(/const service = new ImaginationService\(db\)/);
+    expect(src).toMatch(/runImaginationCycle\(db, \{\s*\n\s*userId,/);
+    expect(src).not.toMatch(/new ImaginationService\(db\)/);
     expect(src).toMatch(/userId,\s*\n\s*missionId: input\.mission_id/);
     expect(src).toMatch(/archive\.coverage\(input\.mission_id, userId\)/);
     expect(src).toMatch(/archive\.listIncumbents\(input\.mission_id, userId/);

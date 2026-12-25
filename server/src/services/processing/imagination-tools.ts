@@ -24,12 +24,13 @@ import { zodToJsonSchema } from 'zod-to-json-schema';
 import type { TextContent } from '@modelcontextprotocol/sdk/types.js';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { get_database } from '../../database/connection.js';
+import { focusedImaginationEnabled } from './imagination-service.js';
 import {
-  ImaginationError,
-  ImaginationService,
-  focusedImaginationEnabled,
-  type ImaginationResult,
-} from './imagination-service.js';
+  ImaginationCycleError,
+  runImaginationCycle,
+  type ImaginationCycleResult,
+} from './imagination-cycle-service.js';
+import { CreativeBatonError } from './creative-baton-compiler.js';
 import { IdeaArchiveError, IdeaArchiveService } from './idea-archive-service.js';
 
 export { focusedImaginationEnabled };
@@ -103,74 +104,95 @@ async function canViewMission(missionId: string, caller: CallerIdentity): Promis
   return state.owner_id === caller.user_id || Boolean(state.shared_id);
 }
 
-function summarizeRun(result: ImaginationResult): string {
-  if (result.status === 'failed') {
-    return [
-      '❌ Imagination cycle FAILED — no seeds admitted.',
-      `**Run:** \`${result.run_id}\` (cycle \`${result.cycle_id}\`, status \`failed\`)`,
-      `**Error:** ${result.error ?? 'unknown'}`,
-      `**Planned → actual:** operators ${result.operators_planned} → ${result.operators_run}, model calls ${result.llm_calls_planned} → ${result.llm_calls_actual}`,
-      'Use a NEW cycle_id to retry the same mission.',
-    ].join('\n');
-  }
-  if (result.status === 'in_progress') {
-    return `⏳ An imagination cycle is already in progress for cycle \`${result.cycle_id}\` (run \`${result.run_id}\`). No second run started.`;
-  }
-
-  const lines: string[] = [];
-  lines.push(`${result.reused ? '♻️ Replayed recorded run (no model call)' : '✅ Imagination cycle complete'} — cycle \`${result.cycle_id}\``);
-  lines.push(
-    `**Seeds:** ${result.seeds_generated} generated · ${result.seeds_admitted} admitted · ${result.seeds_below_incumbent} below incumbent · ${result.seeds_rejected} rejected`,
-  );
-  lines.push(
-    `**Budget (effective, planned → actual):** seeds ≤${result.run.budget.max_seeds}, operators ${result.operators_planned} → ${result.operators_run}, model calls ${result.llm_calls_planned} → ${result.llm_calls_actual}`,
-  );
-  lines.push(`**New cells this cycle:** ${result.new_cells} of ${result.cells_total} · **portfolio digest:** \`${result.portfolio_digest ?? 'n/a'}\``);
-  lines.push(
-    `**Walk:** depth ${result.run.walk.depth_bound}, ${result.run.walk.paths} path(s), ${result.run.walk.nodes_scanned} node(s) / ${result.run.walk.edges_scanned} edge(s)${result.run.walk.truncated ? ' (truncated at a bound)' : ''}`,
-  );
-  if (Object.keys(result.dropped_by_reason).length > 0) {
-    lines.push(`**Dropped:** ${JSON.stringify(result.dropped_by_reason)}`);
-  }
-  if (result.run.llm_errors?.length) {
-    lines.push(`⚠️ **Model call errors:** ${result.run.llm_errors.join(' | ')}`);
-  }
-
-  lines.push('');
-  lines.push('**Operator plan** (trace-driven, seeded tie-breaks):');
-  for (const entry of result.operator_plan) {
-    lines.push(
-      `- ${entry.operator} — score ${entry.score}, ${entry.reason}${entry.skipped ? ` (skipped: ${entry.skip_reason})` : ''}${entry.triggered_by.length > 0 ? `, driven by ${entry.triggered_by.join(', ')}` : ''}`,
-    );
-  }
-
-  lines.push('');
-  lines.push('**Portfolio** (rank · cell · scores · id):');
-  for (const seed of result.seeds) {
-    lines.push(
-      `- #${seed.rank} [${seed.operator}] q=${seed.quality.toFixed(3)} n=${seed.novelty_score.toFixed(2)} c=${seed.coherence_score.toFixed(2)} t=${seed.testability_score.toFixed(2)} eig=${seed.expected_information_gain.toFixed(2)} · \`${seed.seed_id}\`${seed.incumbent ? ' (incumbent)' : ''}\n    bins: ${seed.descriptor_bins.join(' / ')}\n    hypothesis: ${seed.hypothesis}\n    cheapest test: ${seed.cheapest_test}${seed.changed_premise ? `\n    changed premise: ${seed.changed_premise}` : ''}${seed.bridge_path ? `\n    bridge: ${seed.bridge_path.join(' → ')}` : ''}`,
-    );
-  }
-
-  const rejected = result.rejections;
-  lines.push('');
-  if (rejected.length === 0) {
-    lines.push('**Rejections:** none — every generated seed was admitted.');
-  } else {
-    lines.push('**Rejections** (archived exclusions, with reasons):');
-    for (const rejection of rejected) {
+function summarizeCycle(result: ImaginationCycleResult): string {
+  if (result.status === 'skipped') {
+    const lines: string[] = [];
+    lines.push(`⏭️ skipped — ${result.reason}`);
+    if (result.cooldown_remaining_ms > 0) {
       lines.push(
-        `- \`${rejection.seed_id}\` [${rejection.operator}] ${rejection.reason}${rejection.duplicate_of ? ` of \`${rejection.duplicate_of}\`` : ''} — ${rejection.detail ?? 'no detail'}`,
+        `**Cooldown remaining:** ${Math.ceil(result.cooldown_remaining_ms / 1000)}s (${result.cooldown_remaining_ms} ms)`,
       );
     }
+    if (result.budget) {
+      lines.push(
+        `**Budget (window):** ${result.budget.cycles_in_window_after}/${result.budget.max_cycles} cycle(s) · ${result.budget.tokens_in_window_after}/${result.budget.max_tokens} token(s) in ${result.budget.window_ms} ms`,
+      );
+    }
+    if (result.concurrency?.capped) {
+      lines.push(
+        `**Concurrency cap:** ${result.concurrency.in_flight_before}/${result.concurrency.max_concurrent_cycles} cycle(s) in flight`,
+      );
+    }
+    if (result.reason === 'no_plateau' && result.plateau) {
+      const met = result.plateau.conditions.filter((condition) => condition.met).map((condition) => condition.name);
+      lines.push(`**Plateau:** not detected (${met.length > 0 ? `met: ${met.join(', ')}` : 'no condition met'})`);
+    }
+    lines.push('Nothing was written — no cycle row, no state change and no model call.');
+    return lines.join('\n');
   }
 
-  if (result.coverage) {
-    lines.push('');
-    lines.push(`**Coverage:** ${result.coverage.cells_total} cell(s) · occupancy ${result.coverage.occupancy.ratio} (${result.coverage.occupancy.occupied}/${result.coverage.occupancy.possible})`);
+  if (result.status === 'failed') {
+    const lines: string[] = [];
+    lines.push(
+      `❌ Imagination cycle failed — ${result.error ?? result.reason} · stop \`${result.stop_reason ?? result.reason}\``,
+    );
+    if (result.cycle_id) lines.push(`**Cycle:** \`${result.cycle_id}\``);
+    if (result.trace_id) lines.push(`**Trace:** \`${result.trace_id}\``);
+    if (result.budget) {
+      lines.push(
+        `**Budget (window):** ${result.budget.cycles_in_window_after}/${result.budget.max_cycles} cycle(s) · ${result.budget.tokens_in_window_after}/${result.budget.max_tokens} token(s)`,
+      );
+    }
+    lines.push('Use a NEW cycle_id to retry the same mission.');
+    return lines.join('\n');
+  }
+
+  const portfolio = result.portfolio;
+  const lines: string[] = [];
+  const replay = result.status === 'replayed' ? '♻️ Replayed recorded run (no model call) — ' : '';
+  lines.push(
+    `${replay}✅ Imagination cycle complete — cycle \`${result.cycle_id ?? 'n/a'}\` · stop \`${result.stop_reason ?? 'unknown'}\``,
+  );
+
+  const ids: string[] = [];
+  if (result.cycle_id) ids.push(`cycle \`${result.cycle_id}\``);
+  if (result.trace_id) ids.push(`trace \`${result.trace_id}\``);
+  if (portfolio?.imagination_run_id) ids.push(`run \`${portfolio.imagination_run_id}\``);
+  if (result.baton_id) ids.push(`baton \`${result.baton_id}\``);
+  if (ids.length > 0) lines.push(`**Ids:** ${ids.join(' · ')}`);
+
+  if (portfolio) {
+    lines.push(
+      `**Seeds:** ${portfolio.seeds_generated} generated · ${portfolio.seeds_admitted} admitted · ${portfolio.seeds_below_incumbent} below incumbent · ${portfolio.seeds_rejected} rejected`,
+    );
+    lines.push(
+      `**Candidates:** ${portfolio.candidates_eligible}/${portfolio.candidates_considered} eligible · **new cells this cycle:** ${portfolio.new_cells} of ${portfolio.cells_total} · **portfolio digest:** \`${portfolio.portfolio_digest ?? 'n/a'}\``,
+    );
+    if (portfolio.seeds_rejected === 0) {
+      lines.push('**Rejections:** none — every generated seed was admitted.');
+    } else {
+      lines.push(
+        `**Rejections:** ${portfolio.seeds_rejected} rejected · ${portfolio.seeds_below_incumbent} below incumbent — see the idea archive.`,
+      );
+    }
+  } else {
+    lines.push('**Rejections:** none recorded — no portfolio was returned.');
+  }
+
+  if (result.budget) {
+    lines.push(
+      `**Budget (window):** ${result.budget.cycles_in_window_after}/${result.budget.max_cycles} cycle(s) · ${result.budget.tokens_in_window_after}/${result.budget.max_tokens} token(s) · spent this cycle ${result.budget.tokens_spent_this_cycle}`,
+    );
+  }
+  if (result.promoted) {
+    lines.push(`**Promotion:** promoted — baton \`${result.baton_id ?? 'n/a'}\`.`);
+  } else {
+    lines.push(
+      `**Promotion:** skipped (\`${result.promotion_skipped ?? 'not_requested'}\`) — nothing is promoted by this tool.`,
+    );
   }
   lines.push('');
-  lines.push('_Nothing is promoted: seeds stay private to the caller, no shared scope is written, and the coverage view carries no seed text._');
+  lines.push('_Seeds stay private to the caller; no shared scope is written by this tool._');
   return lines.join('\n');
 }
 
@@ -199,14 +221,20 @@ async function handleGenerate(args: unknown, caller: CallerIdentity): Promise<Te
   }
 
   const userId = resolveScopedUserId(caller, input.user_id);
-  const service = new ImaginationService(db);
+  // F4.6: delegate to the cycle orchestrator (gates, own trace, baton, no promotion here).
   try {
-    const result = await service.run({
+    const result = await runImaginationCycle(db, {
       userId,
       missionId: input.mission_id,
       cycleId: input.cycle_id,
       trigger: input.trigger,
+      // An explicit tool call overrides the PLATEAU gate only; cooldown and the
+      // per-mission window budget still refuse.
+      force: true,
       actorId: caller.user_id,
+      // This tool never promotes: an untrusted identity makes the orchestrator's
+      // promotion step refuse (`untrusted_caller`) even with the flag on.
+      caller: { user_id: caller.user_id, trusted: false },
       seed: input.seed,
       mode: input.mode,
       disposition: input.disposition,
@@ -216,10 +244,11 @@ async function handleGenerate(args: unknown, caller: CallerIdentity): Promise<Te
         ...(input.max_llm_calls !== undefined ? { max_llm_calls: input.max_llm_calls } : {}),
       },
     });
-    return text(summarizeRun(result));
+    return text(summarizeCycle(result));
   } catch (error) {
-    if (error instanceof ImaginationError) return text(`❌ ${error.message} (${error.code})`);
-    return text(`❌ Imagination error: ${String((error as Error)?.message ?? error)}`);
+    if (error instanceof ImaginationCycleError) return text(`❌ ${error.message} (${error.code})`);
+    if (error instanceof CreativeBatonError) return text(`❌ ${error.message} (${error.code})`);
+    return text(`❌ Imagination cycle error: ${String((error as Error)?.message ?? error)}`);
   }
 }
 
