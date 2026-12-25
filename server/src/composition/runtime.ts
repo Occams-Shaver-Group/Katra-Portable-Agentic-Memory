@@ -21,6 +21,7 @@ import { BackgroundProcessor } from '../services/processing/background-processor
 import { SleepConsolidationService } from '../services/processing/sleep-consolidation-service.js';
 import { AutonomousExecutive } from '../services/processing/autonomous-executive.js';
 import { SelfModelService } from '../services/processing/self-model-service.js';
+import { MemoryDecayService } from '../services/memory/memory-decay-service.js';
 import {
   bootstrapKernel,
   type BootstrapOptions,
@@ -93,6 +94,13 @@ export function registerDefaultLoops(): void {
     enabled: () => !isDisableFlagSet('KATRA_DISABLE_AUTONOMOUS_EXECUTIVE'),
     start: () => executive.start(),
     stop: () => executive.stop(),
+  });
+
+  registerLoop({
+    name: 'memory-maintenance',
+    enabled: () => !isDisableFlagSet('KATRA_DISABLE_DECAY_MAINTENANCE'),
+    start: () => { MemoryDecayService.get_instance().startDecayMaintenance(); },
+    stop: () => { MemoryDecayService.get_instance().stopDecayMaintenance(); },
   });
 }
 

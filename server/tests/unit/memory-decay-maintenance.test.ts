@@ -418,24 +418,17 @@ describe('decay service relocation — source and module identity', () => {
     return readFileSync(new URL(`../../src/${relativePath}`, import.meta.url), 'utf8');
   }
 
-  it('background-processor starts decay maintenance in start() and stops it in stop()', () => {
-    const src = readSource('services/processing/background-processor.ts');
+  it('background-processor no longer owns decay maintenance; runtime registers the memory-maintenance loop', () => {
+    const bgSrc = readSource('services/processing/background-processor.ts');
+    expect(bgSrc).not.toContain('MemoryDecayService');
+    expect(bgSrc).not.toContain('startDecayMaintenance');
+    expect(bgSrc).not.toContain('stopDecayMaintenance');
 
-    const startIdx = src.indexOf('start(intervalMs');
-    const sweepIdx = src.indexOf('async sweepMissionTriggers');
-    expect(startIdx).toBeGreaterThan(-1);
-    expect(sweepIdx).toBeGreaterThan(startIdx);
-    expect(src.slice(startIdx, sweepIdx)).toContain(
-      'MemoryDecayService.get_instance().startDecayMaintenance()',
-    );
-
-    const stopIdx = src.indexOf('stop(): void');
-    const processIdx = src.indexOf('async processUnprocessedEvents');
-    expect(stopIdx).toBeGreaterThan(-1);
-    expect(processIdx).toBeGreaterThan(stopIdx);
-    expect(src.slice(stopIdx, processIdx)).toContain(
-      'MemoryDecayService.get_instance().stopDecayMaintenance()',
-    );
+    const runtimeSrc = readSource('composition/runtime.ts');
+    expect(runtimeSrc).toContain("name: 'memory-maintenance'");
+    expect(runtimeSrc).toContain('KATRA_DISABLE_DECAY_MAINTENANCE');
+    expect(runtimeSrc).toContain('MemoryDecayService.get_instance().startDecayMaintenance()');
+    expect(runtimeSrc).toContain('MemoryDecayService.get_instance().stopDecayMaintenance()');
   });
 
   it('memory-manager imports the Memory Access implementation', () => {

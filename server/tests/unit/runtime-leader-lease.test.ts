@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   sleepStop: vi.fn(),
   execStart: vi.fn(),
   execStop: vi.fn(),
+  decayStart: vi.fn(),
+  decayStop: vi.fn(),
   flushProcedural: vi.fn(),
   restoreFromDB: vi.fn(),
   getIntegrityReport: vi.fn(),
@@ -69,6 +71,15 @@ vi.mock('../../src/services/processing/self-model-service.js', () => ({
 vi.mock('../../src/services/processing/decision-action-service.js', () => ({
   DecisionActionService: {
     get_instance: () => ({ restoreFromDB: mocks.restoreFromDB }),
+  },
+}));
+
+vi.mock('../../src/services/memory/memory-decay-service.js', () => ({
+  MemoryDecayService: {
+    get_instance: () => ({
+      startDecayMaintenance: mocks.decayStart,
+      stopDecayMaintenance: mocks.decayStop,
+    }),
   },
 }));
 
@@ -149,12 +160,14 @@ const ALL_LOOPS_RUNNING = {
   'background-processor': true,
   'sleep-consolidation': true,
   'autonomous-executive': true,
+  'memory-maintenance': true,
 };
 
 const ALL_LOOPS_STOPPED = {
   'background-processor': false,
   'sleep-consolidation': false,
   'autonomous-executive': false,
+  'memory-maintenance': false,
 };
 
 let savedEnv: Record<string, string | undefined> = {};
