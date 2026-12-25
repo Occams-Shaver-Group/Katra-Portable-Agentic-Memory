@@ -288,13 +288,13 @@ describe('SemanticMemoryService — graph build helpers', () => {
     await expect(sms.getSemanticFactsForGraphBuild('')).rejects.toThrow(/user_id is required/);
   });
 
-  it('countMemoryNodes counts memory_nodes across all users', async () => {
-    const nodes = fake.collection('memory_nodes');
+  it('countMemoryNodes counts knowledge_nodes across all users', async () => {
+    const nodes = fake.collection('knowledge_nodes');
     expect(await sms.countMemoryNodes()).toBe(0);
 
-    await nodes.insertOne({ _id: 'node_alice_1', user_id: 'alice', label: 'A' });
-    await nodes.insertOne({ _id: 'node_alice_2', user_id: 'alice', label: 'B' });
-    await nodes.insertOne({ _id: 'node_bob_1', user_id: 'bob', label: 'C' });
+    await nodes.insertOne({ id: 'node_alice_1', user_id: 'alice', name: 'A' });
+    await nodes.insertOne({ id: 'node_alice_2', user_id: 'alice', name: 'B' });
+    await nodes.insertOne({ id: 'node_bob_1', user_id: 'bob', name: 'C' });
 
     await expect(sms.countMemoryNodes()).resolves.toBe(3);
   });

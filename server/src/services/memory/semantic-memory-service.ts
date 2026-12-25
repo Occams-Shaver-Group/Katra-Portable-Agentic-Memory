@@ -2,7 +2,8 @@
  * Semantic Memory Service — Knowledge Graph Compaction Layer
  *
  * Extracts entity-relationship triplets from episodic chat content via DeepSeek
- * and incrementally upserts nodes/edges in MongoDB. Acts as the local compute
+ * and incrementally upserts nodes/edges into the unified knowledge graph
+ * (`knowledge_nodes` / `knowledge_relationships`). Acts as the local compute
  * layer between the cloud LLM and the Pi 5's local graph store.
  *
  * Architecture:
@@ -20,7 +21,7 @@ export interface Triplet {
   targetType: string;
 }
 
-/** Node document stored in memory_nodes collection */
+/** Node shape returned to callers, mapped from knowledge_nodes collections */
 export interface MemoryNode {
   _id: string;
   user_id: string;
@@ -31,7 +32,7 @@ export interface MemoryNode {
   updated_at: Date;
 }
 
-/** Edge document stored in memory_edges collection */
+/** Edge shape returned to callers, mapped from knowledge_relationships collections */
 export interface MemoryEdge {
   _id: string;
   user_id: string;
@@ -73,7 +74,7 @@ export class SemanticMemoryService {
   }
 
   /**
-   * Incremental upsert of a single triplet into MongoDB.
+   * Incremental upsert of a single triplet into the unified knowledge graph.
    * Node IDs incorporate user_id for tenant isolation.
    * Edge weights are incremented on repeated mentions.
    */
@@ -83,42 +84,94 @@ export class SemanticMemoryService {
     const now = new Date();
 
     // 1. Upsert Source Node
-    await this.db.collection('memory_nodes').updateOne(
-      { _id: sourceId } as any,
-      {
-        $set: { label: triplet.source, type: triplet.sourceType, updated_at: now },
-        $setOnInsert: { user_id: userId, created_at: now, attributes: {} },
-      },
-      { upsert: true }
-    );
+    await this.upsertKnowledgeNode(userId, sourceId, triplet.source, triplet.sourceType, now);
 
     // 2. Upsert Target Node
-    await this.db.collection('memory_nodes').updateOne(
-      { _id: targetId } as any,
-      {
-        $set: { label: triplet.target, type: triplet.targetType, updated_at: now },
-        $setOnInsert: { user_id: userId, created_at: now, attributes: {} },
-      },
-      { upsert: true }
-    );
+    await this.upsertKnowledgeNode(userId, targetId, triplet.target, triplet.targetType, now);
 
-    // 3. Upsert Edge with Memory Reinforcement (Increment Weight)
-    const edgeId = this.buildEdgeId(sourceId, triplet.relationship, targetId);
-    await this.db.collection('memory_edges').updateOne(
-      { _id: edgeId } as any,
-      {
+    // 3. Upsert Edge with Memory Reinforcement (Increment Strength / Weight)
+    const rel = triplet.relationship.toUpperCase().replace(/\s+/g, '_');
+    const edgeIdentity = { from_id: sourceId, to_id: targetId, relationship_type: rel };
+    const existing = await this.db.collection('knowledge_relationships').findOne(edgeIdentity);
+    const priorStrength = Number(existing?.strength ?? existing?.properties?.weight ?? 0);
+    const priorWeight = Number(existing?.properties?.weight ?? existing?.strength ?? 0);
+    const priorEpisodicIds: string[] = Array.isArray(existing?.properties?.source_episodic_ids)
+      ? existing.properties.source_episodic_ids
+      : [];
+    const sourceEpisodicIds = priorEpisodicIds.includes(episodicId)
+      ? [...priorEpisodicIds]
+      : [...priorEpisodicIds, episodicId];
+    const confidence = Number(existing?.properties?.confidence ?? 1.0);
+
+    if (existing) {
+      await this.db.collection('knowledge_relationships').updateOne(edgeIdentity, {
         $set: {
-          source: sourceId,
-          target: targetId,
-          relationship: triplet.relationship.toUpperCase().replace(/\s+/g, '_'),
+          from_id: sourceId,
+          to_id: targetId,
+          relationship_type: rel,
+          user_id: userId,
+          strength: priorStrength + 1,
+          properties: {
+            ...(existing.properties ?? {}),
+            weight: priorWeight + 1,
+            confidence,
+            source_episodic_ids: sourceEpisodicIds,
+          },
           updated_at: now,
+          last_accessed_at: now,
+          access_count: Number(existing.access_count ?? 0) + 1,
         },
-        $inc: { weight: 1 },
-        $addToSet: { source_episodic_ids: episodicId },
-        $setOnInsert: { user_id: userId, confidence: 1.0 },
+      });
+      return;
+    }
+
+    await this.db.collection('knowledge_relationships').insertOne({
+      ...edgeIdentity,
+      user_id: userId,
+      strength: 1,
+      properties: {
+        weight: 1,
+        confidence,
+        source_episodic_ids: sourceEpisodicIds,
       },
-      { upsert: true }
-    );
+      created_at: now,
+      updated_at: now,
+      last_accessed_at: now,
+      access_count: 1,
+    });
+  }
+
+  /**
+   * Read-modify-write upsert of a single knowledge_nodes document.
+   * Preserves created_at across repeated mentions.
+   */
+  private async upsertKnowledgeNode(
+    userId: string,
+    nodeId: string,
+    label: string,
+    nodeType: string,
+    now: Date
+  ): Promise<void> {
+    const existing = await this.db.collection('knowledge_nodes').findOne({ id: nodeId });
+    const fields = {
+      id: nodeId,
+      user_id: userId,
+      type: nodeType,
+      properties: { name: label, user_id: userId },
+      name: label,
+      node_type: nodeType,
+      updated_at: now,
+    };
+
+    if (existing) {
+      await this.db.collection('knowledge_nodes').updateOne(
+        { id: nodeId },
+        { $set: { ...fields, created_at: existing.created_at ?? now } }
+      );
+      return;
+    }
+
+    await this.db.collection('knowledge_nodes').insertOne({ ...fields, created_at: now });
   }
 
   /**
@@ -179,29 +232,53 @@ Start with { and end with }. Nothing before or after.`;
     return `node_${userId}_${normalizedLabel}`;
   }
 
-  /** Build a deterministic edge ID from source, relationship, and target */
-  private buildEdgeId(sourceId: string, relationship: string, targetId: string): string {
-    const rel = relationship.toLowerCase().replace(/\s+/g, '_');
-    return `edge_${sourceId}_${rel}_${targetId}`;
-  }
-
   /**
-   * Return all nodes for a user (for diagnostic / dashboard use).
+   * Return all nodes for a user (for diagnostic / dashboard use), mapped from
+   * the unified knowledge_nodes collection into the legacy MemoryNode shape.
    */
   public async getAllNodes(userId: string): Promise<MemoryNode[]> {
     assertUserId(userId);
-    return this.db.collection('memory_nodes').find({ user_id: userId }).sort({ updated_at: -1 }).limit(100).toArray() as unknown as Promise<MemoryNode[]>;
+    const rows = await this.db.collection('knowledge_nodes')
+      .find({ user_id: userId })
+      .sort({ updated_at: -1 })
+      .limit(100)
+      .toArray();
+
+    return rows.map((n) => ({
+      _id: n.id,
+      id: n.id,
+      user_id: n.user_id,
+      label: n.name ?? n.properties?.name ?? n.id,
+      type: n.type,
+      attributes: n.properties ?? {},
+      created_at: n.created_at,
+      updated_at: n.updated_at,
+    })) as MemoryNode[];
   }
 
   /**
-   * Return top edges by weight for a user.
+   * Return top edges by strength for a user, mapped from the unified
+   * knowledge_relationships collection into the legacy MemoryEdge shape.
    */
   public async getTopEdges(userId: string, limit: number = 50): Promise<MemoryEdge[]> {
     assertUserId(userId);
-    return this.db.collection('memory_edges').find({ user_id: userId })
-      .sort({ weight: -1 })
+    const rows = await this.db.collection('knowledge_relationships')
+      .find({ user_id: userId })
+      .sort({ strength: -1 })
       .limit(limit)
-      .toArray() as unknown as Promise<MemoryEdge[]>;
+      .toArray();
+
+    return rows.map((e) => ({
+      _id: String(e._id ?? `${e.from_id}_${e.relationship_type}_${e.to_id}`),
+      user_id: e.user_id,
+      source: e.from_id,
+      target: e.to_id,
+      relationship: e.relationship_type,
+      weight: e.strength ?? e.properties?.weight ?? 1,
+      confidence: e.properties?.confidence ?? 1,
+      source_episodic_ids: e.properties?.source_episodic_ids ?? [],
+      updated_at: e.updated_at,
+    })) as MemoryEdge[];
   }
 
   /**
@@ -220,10 +297,10 @@ Start with { and end with }. Nothing before or after.`;
   }
 
   /**
-   * Count all memory_nodes documents across users (global graph size probe).
+   * Count all knowledge_nodes documents across users (global graph size probe).
    */
   public async countMemoryNodes(): Promise<number> {
-    return this.db.collection('memory_nodes').countDocuments();
+    return this.db.collection('knowledge_nodes').countDocuments();
   }
 }
 
