@@ -394,11 +394,13 @@ export async function vectorSearch(args: unknown): Promise<TextContent[]> {
               windows.get(String(f._id)),
               embeddingService.embeddingDimension,
             );
+            if (cosine < MIN_VECTOR_COSINE) return null;
             return {
               ...f,
               _score: blendedScore(cosine, f.created_at ?? f.updated_at ?? f.timestamp),
             };
           })
+          .filter((r: any): r is any => r !== null)
           .sort((a: any, b: any) => b._score - a._score);
         // Collapse paraphrase variants before the page is cut, so three
         // rewordings of one proposition cannot occupy three slots. Ordered by
