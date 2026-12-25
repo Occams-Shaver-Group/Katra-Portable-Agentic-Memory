@@ -35,6 +35,8 @@ const state = vi.hoisted(() => ({
   sleepStop: vi.fn(),
   execStart: vi.fn(),
   execStop: vi.fn(),
+  decayStart: vi.fn(),
+  decayStop: vi.fn(),
   flushProcedural: vi.fn(),
   restoreFromDB: vi.fn(),
   tryAcquireLease: vi.fn(),
@@ -132,6 +134,15 @@ vi.mock('../../src/services/processing/self-model-service.js', () => ({
   SelfModelService: { get_instance: () => ({ flushProceduralPatterns: state.flushProcedural }) },
 }));
 
+vi.mock('../../src/services/memory/memory-decay-service.js', () => ({
+  MemoryDecayService: {
+    get_instance: () => ({
+      startDecayMaintenance: state.decayStart,
+      stopDecayMaintenance: state.decayStop,
+    }),
+  },
+}));
+
 vi.mock('../../src/services/processing/decision-action-service.js', () => ({
   DecisionActionService: { get_instance: () => ({ restoreFromDB: state.restoreFromDB }) },
 }));
@@ -164,6 +175,7 @@ const ENV_KEYS = [
   'KATRA_DISABLE_BACKGROUND_PROCESSOR',
   'KATRA_DISABLE_SLEEP_CONSOLIDATION',
   'KATRA_DISABLE_AUTONOMOUS_EXECUTIVE',
+  'KATRA_DISABLE_DECAY_MAINTENANCE',
   'MCP_API_KEY',
   'ADMIN_API_KEY',
   'KATRA_API_KEY',
@@ -322,10 +334,12 @@ describe('startRuntime lifecycle', () => {
     expect(state.bgStart).toHaveBeenCalledWith(30000);
     expect(state.sleepSchedule).toHaveBeenCalledTimes(1);
     expect(state.execStart).toHaveBeenCalledTimes(1);
+    expect(state.decayStart).toHaveBeenCalledTimes(1);
     expect(runtime.loopStatus).toEqual({
       'background-processor': true,
       'sleep-consolidation': true,
       'autonomous-executive': true,
+      'memory-maintenance': true,
     });
     expect(getLoopStatus()).toEqual(runtime.loopStatus);
     expect(state.tryAcquireLease).toHaveBeenCalledWith('katra:scheduler:leader', 600);
@@ -342,6 +356,7 @@ describe('startRuntime lifecycle', () => {
     expect(state.bgStop).toHaveBeenCalledTimes(1);
     expect(state.sleepStop).toHaveBeenCalledTimes(1);
     expect(state.execStop).toHaveBeenCalledTimes(1);
+    expect(state.decayStop).toHaveBeenCalledTimes(1);
     expect(state.flushProcedural).toHaveBeenCalledTimes(1);
     expect(state.closeRedis).toHaveBeenCalledTimes(1);
     expect(state.closeConnection).toHaveBeenCalledTimes(1);
@@ -353,6 +368,7 @@ describe('startRuntime lifecycle', () => {
     expect(state.bgStop).toHaveBeenCalledTimes(1);
     expect(state.sleepStop).toHaveBeenCalledTimes(1);
     expect(state.execStop).toHaveBeenCalledTimes(1);
+    expect(state.decayStop).toHaveBeenCalledTimes(1);
     expect(state.flushProcedural).toHaveBeenCalledTimes(1);
     expect(state.closeRedis).toHaveBeenCalledTimes(1);
     expect(state.closeConnection).toHaveBeenCalledTimes(1);
