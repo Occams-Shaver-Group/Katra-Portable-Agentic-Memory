@@ -82,6 +82,7 @@ export interface FakeIndex {
   key: Record<string, 1 | -1>;
   unique?: boolean;
   sparse?: boolean;
+  expireAfterSeconds?: number;
 }
 
 export class FakeCollection {
@@ -97,6 +98,9 @@ export class FakeCollection {
     // MongoDB fails the build (E11000) and leaves the collection unindexed.
     if (opts?.unique) this.assertUniqueOn(Object.keys(key), name);
     const record: FakeIndex = { name, key, unique: !!opts?.unique, sparse: !!opts?.sparse };
+    if (opts?.expireAfterSeconds !== undefined) {
+      record.expireAfterSeconds = opts.expireAfterSeconds;
+    }
     const existing = this.createdIndexes.findIndex((index) => index.name === name);
     if (existing >= 0) this.createdIndexes[existing] = record;
     else this.createdIndexes.push(record);
