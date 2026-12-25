@@ -22,6 +22,7 @@ import { ensureMemoryScopePrivateVisibleIds } from '../services/memory/write-sco
 import { get_llm_config_from_db, llmService } from '../services/infrastructure/llm-service.js';
 import { embeddingService } from '../services/infrastructure/embedding-service.js';
 import { registerMissionCognitionIndexProvider } from '../services/mission-cognition/index-registration.js';
+import { registerKnowledgeGraphDataMigration } from '../services/memory/knowledge-graph-migration.js';
 import { registerMemoryPorts } from './adapters/memory-ports.js';
 import { registerConsolidationConsumers } from './adapters/consolidation-consumers.js';
 
@@ -62,6 +63,11 @@ async function runBootstrap(options: BootstrapOptions): Promise<KernelBootstrapR
   // Register index providers BEFORE connecting: connect_to_mongodb runs
   // runDatabaseMigrations, which invokes every registered provider once.
   const missionCognitionIndexProviderRegistered = registerMissionCognitionIndexProvider();
+
+  // Register the knowledge-graph backfill data migration BEFORE connecting:
+  // connect_to_mongodb runs runDatabaseMigrations, which invokes the data
+  // migration runner once the database is up.
+  registerKnowledgeGraphDataMigration();
 
   // 1. MongoDB connection (migrations run inside connect_to_mongodb).
   const maxRetries = Math.max(1, options.mongoRetries ?? 1);
