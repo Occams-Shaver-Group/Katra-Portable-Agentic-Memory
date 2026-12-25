@@ -1,5 +1,5 @@
 /**
- * Consolidation Output Bus — typed pub/sub for MemoryConsolidator results.
+ * Consolidation Output Bus — typed pub/sub for consolidation profiles.
  *
  * After each consolidation cycle, this bus receives the typed
  * ConsolidationProfile and fans it out to every registered subscriber. The
@@ -51,8 +51,8 @@ export class ConsolidationOutputBus {
 
   /**
    * Publish a consolidation result. This is the primary entry point,
-   * called by MemoryConsolidator after buildUserMemoryProfile completes and
-   * by SleepConsolidationService after a reflection is stored.
+   * called by SleepConsolidationService after a reflection is stored and by
+   * any future producers of a ConsolidationProfile.
    */
   async publish(profile: ConsolidationProfile): Promise<void> {
     this.lastProfile = profile;
