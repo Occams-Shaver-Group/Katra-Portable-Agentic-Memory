@@ -13,6 +13,7 @@ import type { TextContent } from '@modelcontextprotocol/sdk/types.js';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { get_database } from '../../database/connection.js';
 import { emitMissionEvent } from './event-rail.js';
+import { adoptLegacyMissionForCaller } from './adapter.js';
 
 import {
   cognitiveControlMode,
@@ -488,6 +489,7 @@ export async function handleCognitiveTool(
     }
     case 'get_mission_state': {
       const input = getMissionStateInput.parse(args);
+      await adoptLegacyMissionForCaller(db, input.mission_id, { user_id: caller.user_id, trusted: caller.trusted });
       const denied = await guard(input.mission_id);
       if (denied) return denied;
       const state = await services.missions.getMissionState(input.mission_id, input.version);
@@ -635,6 +637,7 @@ export async function handleCognitiveTool(
     }
     case 'resume_mission': {
       const input = resumeInput.parse(args);
+      await adoptLegacyMissionForCaller(db, input.mission_id, { user_id: caller.user_id, trusted: caller.trusted });
       const denied = await guard(input.mission_id);
       if (denied) return denied;
       const { buildResumeReport } = await import('./resume.js');
