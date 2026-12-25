@@ -91,41 +91,77 @@ The current frontend is a full chat interface. Katra ships a lightweight admin d
 ### System Design
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    Agent / LLM Client                     │
-│        (Kolega Code, OpenCode, LangChain, custom)         │
-└──────────────┬──────────────────────┬────────────────────┘
-               │                      │
-        MCP Protocol            Admin REST API
-        (110 tools,             (/api/v1/*, port 9012,
-         POST-only              dashboard /dashboard/)
-         streamable-http,
-         port 3112 /mcp)
-               │                      │
-┌──────────────┴──────────────────────┴────────────────────┐
-│                     katra-server                          │
-│                                                            │
-│  ┌─────────┐  ┌──────────┐  ┌───────────┐  ┌───────────┐ │
-│  │ Episodic│  │ Semantic │  │ Knowledge │  │  Working  │ │
-│  │ Memory  │  │  Memory  │  │   Graph   │  │  Memory   │ │
-│  └────┬────┘  └────┬─────┘  └─────┬─────┘  └─────┬─────┘ │
-│       │            │              │              │       │
-│  ┌────┴────────────┴──────────────┴──────────────┴────┐  │
-│  │              Background Processor                   │  │
-│  │   (episodic → extraction → semantic → graph)       │  │
-│  └─────────────────────────────────────────────────────┘  │
-│                                                            │
-│  ┌──────────┐  ┌───────────┐  ┌──────────┐               │
-│  │ Embedding│  │   LLM     │  │  Asset   │               │
-│  │ (always  │  │  Service  │  │ Storage  │               │
-│  │  local)  │  │ (pluggable)│ │          │               │
-│  └──────────┘  └───────────┘  └──────────┘               │
-└──────────┬─────────────┬──────────────┬───────────────────┘
-           │             │              │
-     ┌─────┴─────┐ ┌────┴────┐ ┌──────┴──────┐
-     │  MongoDB   │ │  Redis  │ │  S3/MinIO   │
-     └───────────┘ └─────────┘ └─────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│                            Agent / LLM Client                            │
+│                (Kolega Code, OpenCode, LangChain, custom)                │
+└───────────────┬──────────────────────────────────────────┬───────────────┘
+                │                                          │
+         MCP Protocol                              Admin REST API
+         (110 tools,                               (/api/v1/*, port 9012,
+          POST-only                                 dashboard /dashboard/)
+          streamable-http,
+          port 3112 /mcp)
+                │                                          │
+┌───────────────┴──────────────────────────────────────────┴───────────────┐
+│                               katra-server                               │
+│                                                                          │
+│┌── Composition root (composition/) ─────────────────────────────────────┐│
+││ bootstrap.ts · runtime.ts · adapters/ (memory ports, bus consumers)    ││
+│└────────────────────────────────────────────────────────────────────────┘│
+│                                                                          │
+│┌── Kernel (kernel/) ────────────────────────────────────────────────────┐│
+││ auth/identity · authority · config · scheduler · platform              ││
+││ storage · vault · llm · embedding · affect · tenant · observability    ││
+│└────────────────────────────────────────────────────────────────────────┘│
+│                                                                          │
+│┌── Memory Access (services/memory/) ────────────────────────────────────┐│
+││ Episodic · Semantic · Knowledge Graph · Working Memory                 ││
+││ write-scope policy · consolidation summary writer                      ││
+│└────────────────────────────────────────────────────────────────────────┘│
+│                                                                          │
+│┌── Cognition & Automation ──────────────────────────────────────────────┐│
+││ services/processing/ + services/mission-cognition/                     ││
+││ background processor · autonomous executive · sleep/focused            ││
+││ consolidation · salience attention gate · imagination cycle            ││
+││ orchestrator + engine · cognitive control plane · scheduler            ││
+││ pass · mission event rail + consumer                                   ││
+│└────────────────────────────────────────────────────────────────────────┘│
+│                                                                          │
+│┌── Interaction services ────────────────────────────────────────────────┐│
+││ services/infrastructure/ (embedding, LLM, consolidation bus)           ││
+││ services/orchestration/ · services/integration/                        ││
+││ services/code-graph/ · services/authority/ · services/vault/           ││
+│└────────────────────────────────────────────────────────────────────────┘│
+│                                                                          │
+│  ┌──────────┐  ┌───────────┐  ┌───────────┐                              │
+│  │ Embedding│  │    LLM    │  │   Asset   │                              │
+│  │ (always  │  │  Service  │  │  Storage  │                              │
+│  │  local)  │  │(pluggable)│  │ (S3/MinIO)│                              │
+│  └──────────┘  └───────────┘  └───────────┘                              │
+└──────────┬────────────────────┬────────────────────┬─────────────────────┘
+           │                    │                    │
+     ┌─────┴─────┐        ┌─────┴─────┐        ┌─────┴─────┐
+     │  MongoDB  │        │   Redis   │        │ S3/MinIO  │
+     └───────────┘        └───────────┘        └───────────┘
 ```
+
+### Cognition — cohesion and the always-on cognitive plane (Phase 4)
+
+Phase 4 is the cohesion phase: memory, cognition and automation are wired through one composition root, one typed consolidation output bus, one mission event rail, and one authority owner.
+
+**The cognitive control plane is always on.** `COGNITIVE_CONTROL_ENABLED` defaults to `write` (`cognitiveControlMode()` in `services/mission-cognition/index.ts`) since Phase 4 — an explicit `read` or `write` is honoured, and an unknown or empty value fails closed to `off` (no plane tools and no plane index provider). The scheduler ladder is a separate flag, `COGNITIVE_SCHEDULER_MODE` (`off | shadow | recommend | allocate_internal`, default `off`; `allocate_gated` is recognised by the type but unimplemented and fails closed to `off`), forced to `off` whenever `COGNITIVE_ACTIVATION_KILL_SWITCH=1`. `FOCUSED_IMAGINATION`, `CREATIVE_BATON_PROMOTION` and `COGNITIVE_TEAM_ALLOCATION` remain opt-in flags (off by default). The default MCP surface therefore includes the plane's 26 cognitive tools; the 13 scheduler-gated tools are registered only when `COGNITIVE_SCHEDULER_MODE` is not `off` and the kill switch is inactive.
+
+**One imagination orchestrator.** `runImaginationCycle` (`services/processing/imagination-cycle-service.ts`) is the single entry point: it runs the ordered gates (single-flight and global concurrency cap, persisted cooldown, per-mission window budget, then plateau evaluation), claims the cycle, runs focused consolidation to produce the private Salience Trace, calls `runImaginationEngine` (`services/processing/imagination-service.ts`, cycle-scoped through `traceId`) to plan operators, generate and admit seeds into the quality-diversity archive, and finally compiles the Creative Baton (the compiler never promotes; promotion requires `CREATIVE_BATON_PROMOTION=1` and a trusted caller). The `generate_imagination_seeds` tool delegates to this orchestrator; it passes `force`, which overrides the plateau gate only (cooldown and budget still refuse), and never promotes.
+
+**Typed consolidation output bus.** `consolidationOutputBus` (`services/infrastructure/consolidation-output-bus.ts`) is a typed fan-out over `ConsolidationProfile`. `composition/adapters/consolidation-consumers.ts` registers three consumers at boot (`registerConsolidationConsumers`): drive state (`MotivationalEngine`), emotional context (`EmotionalContextService`), and the memory profile summary writer (`services/memory/consolidation-summary-writer.ts`, upserting a `consolidation_output` semantic fact). Sleep consolidation publishes a typed profile (`__sleep_consolidation` meta) for daily, weekly and monthly reflections (weekly and monthly are batched), and affect consolidation (`affectEngine.consolidate`) runs for every period.
+
+**Scheduler pass and mission event consumer.** `services/mission-cognition/event-rail.ts` writes every mission event durably to `mission_events` (`emitMissionEvent`, 90-day TTL) and publishes it to an advisory Redis channel. The periodic mission trigger sweep (`BackgroundProcessor.sweepMissionTriggers` in `services/processing/background-processor.ts`, backed by `mission-cognition/mission-trigger-sweep.ts` on `MISSION_TRIGGER_SWEEP_MS`, default 15 minutes) evaluates active missions, persists one `trigger_sweeps` snapshot, and emits deduplicated `trigger.fired` events (a signature already announced by the previous sweep is not re-emitted). `mission-cognition/mission-event-consumer.ts` (`drainMissionEvents`) drains unconsumed events oldest-first, marks each delivered event with `consumed_at`, and calls the injected waker on `trigger.fired`; the background processor supplies `AutonomousExecutive.requestTick()`. The same sweep then runs `runCognitionSchedulerPass` (`mission-cognition/scheduler-runner.ts`), which ranks active missions through the scheduler shadow pass and records one decision per mission; when `schedulerMode()` is `off` (or the kill switch is active) it returns before touching the database.
+
+**Ingestion salience persistence.** At the attention gate, `BackgroundProcessor` scores each conversation event with `scoreEventSalience` (`services/processing/salience-service.ts`, via `computeStampedSalience`), which persists a trace-ready `salience_inputs` row for the event's identity (bounded to the newest 100 rows per identity, numbers only, and a personal kind that never carries a `shared_id`). Full vs lightweight extraction is then chosen from the tier's `ProcessingDirective` through `shouldUseFullExtraction` — full when the directive sets `compute_embedding` or `emotional_tags.caution` is set; a scoring failure falls back to full extraction.
+
+**Mission store and legacy adoption.** `mission_states` is the unified mission store; legacy `memory_missions` records are adopted on first cognitive-plane access (`adoptLegacyMissionForCaller` in `mission-cognition/adapter.ts`) and the adoption emits a `mission.adopted` event on the rail.
+
+**Kernel authority.** `kernel/authority` is the single policy owner on the TypeScript side (`services/authority/` re-exports it for compatibility): `resolveEffectiveClass` caps untrusted callers at class B for mission and work-item creation (`create_mission_v2`, `create_cognitive_work_item`), and `moreRestrictive` backs the idea-verification authority checks (`services/processing/idea-verification-service.ts`). The Python `scripts/python/authority_matrix.py` remains for the external agent-executor script.
 
 ### Data Model
 
@@ -143,6 +179,29 @@ The core data model is unchanged from the proven cognitive-memory-chat implement
 - `working_memory` (Redis) — Ephemeral session-scoped key-value state
 - `assets` (S3) — Uploaded files with metadata in MongoDB
 - `system_settings` — Server settings, including `client_keys` (SHA-256 key hashes → identity map), `memory_scope`, and `generated_api_keys`
+
+**Cognitive control plane collections** (created by the kernel migration index provider when the plane is enabled). The mission-cognition provider is registered by `composition/bootstrap.ts` (`registerMissionCognitionIndexProvider`) before MongoDB connects, so the kernel migration runner creates these collections and indexes when `COGNITIVE_CONTROL_ENABLED` is not `off` and registers nothing when it is `off`:
+
+- `mission_states` — unified mission store (unique `mission_id`)
+- `mission_state_versions` — versioned state snapshots (last 30 kept)
+- `state_deltas` — idempotency-keyed state-change deltas
+- `epistemic_entries` — the epistemic ledger (claims, assumptions, decisions, contradictions)
+- `cognitive_batons` — compiled batons for reasoning episodes (7-day TTL)
+- `cognitive_work_items` — queued/ranked cognitive work items
+- `agent_cognitive_profiles` — per-agent cognitive profile records
+- `scheduler_decisions` — scheduler decisions recorded by the scheduler pass
+- `mission_events` — durable mission event outbox (90-day TTL; e.g. `trigger.fired`, `mission.adopted`)
+- `trigger_evaluations`, `trigger_sweeps` — trigger telemetry and per-sweep snapshots
+- `activation_ledger`, `mission_opt_ins`, `allocation_counterfactuals`, `custodian_audit`, `skill_evolution`, `skill_registry` — activation, opt-in, counterfactual, custodian-audit and skill-evolution records
+
+**Feature-owned processing collections** (created lazily on first use — the flag-gated families through their own index guards; `salience_inputs` on first attention-gate write):
+
+- `salience_traces`, `focused_consolidation_runs` — the private Salience Trace and its run ledger
+- `idea_seeds`, `idea_lineages`, `idea_archive_cells`, `imagination_runs` — imagination seeds, lineage, the quality-diversity archive and the run ledger
+- `imagination_cycle_states`, `imagination_cycles` — per-mission cooldown/budget state and the cycle run ledger
+- `creative_batons`, `creative_baton_promotions`, `idea_candidate_outcomes` — compiled Creative Batons (the one promotable artefact), promotion audit and candidate outcomes
+- `thinking_mode_assignments`, `inheritance_envelopes`, `cognitive_portfolios` — the cognitive-team family
+- `salience_inputs` — trace-ready attention-gate inputs, bounded per identity (100 rows) and numbers only; a personal kind that is never written with a `shared_id`
 
 ### Identity Model — Named Identities, Resolved from Keys
 
@@ -390,18 +449,32 @@ katra/
 │   ├── src/
 │   │   ├── index.ts          # Entry point — starts REST API + MCP in-process
 │   │   ├── mcp-server.ts     # MCP protocol server (110 tools)
-│   │   ├── database/         # MongoDB + Redis connections, tenant context
-│   │   ├── middleware/       # caller-auth.ts (resolveCallerIdentity + Hono)
-│   │   ├── routes/           # REST API (/api/v1/…)
+│   │   ├── composition/      # Composition root: bootstrap.ts, runtime.ts, adapters/
+│   │   │                     #   (memory ports, consolidation bus consumers)
+│   │   ├── kernel/           # Dependency-free foundation: auth/, authority/,
+│   │   │                     #   config/, scheduler/, platform/, storage/, vault/,
+│   │   │                     #   llm/, embedding/, affect/, tenant/, observability/,
+│   │   │                     #   bootstrap/
+│   │   ├── database/         # MongoDB + Redis connections, migrations, tenant context
+│   │   ├── middleware/       # caller-auth.ts, katra-auth.ts, rate-limit.ts
+│   │   ├── routes/           # Thin Hono adapters for REST API (/api/v1/…)
 │   │   ├── services/
-│   │   │   ├── memory/       # episodic, semantic, working memory, scope policy,
-│   │   │   │                 #   skill loader, write-scope-policy.ts
-│   │   │   ├── infrastructure/  # embedding, LLM, content-hash, reflection store
+│   │   │   ├── memory/       # episodic, semantic, knowledge graph, working memory,
+│   │   │   │                 #   scope policy, consolidation-summary-writer, skill loader
 │   │   │   ├── processing/   # background processor, autonomous executive,
-│   │   │   │                 #   sleep consolidation, salience, goal manager…
-│   │   │   ├── orchestration/   # drive/salience/identity-kernel services
+│   │   │   │                 #   sleep/focused consolidation, salience, imagination
+│   │   │   │                 #   orchestrator + engine, creative baton, goal manager…
+│   │   │   ├── mission-cognition/  # cognitive control plane: mission states,
+│   │   │   │                 #   deltas, epistemic ledger, batons, event rail +
+│   │   │   │                 #   consumer, trigger sweep, scheduler pass, adoption
+│   │   │   ├── infrastructure/  # embedding, LLM, consolidation output bus,
+│   │   │   │                 #   content hash, reflection store, semantic indexer
+│   │   │   ├── orchestration/   # route/tool/dashboard services, drive/salience/
+│   │   │   │                 #   identity-kernel services
+│   │   │   ├── integration/  # personality, pubsub, tenant, knowledge-graph factory
 │   │   │   ├── code-graph/   # Katra Graph: scanner, extractor, sync
-│   │   │   └── integration/  # personality, pubsub, tenant service
+│   │   │   ├── authority/    # compatibility shim → kernel/authority
+│   │   │   └── vault/        # vault service layer (shims → kernel/vault + F8 migrations)
 │   │   ├── skills/           # Katra skills (procedural muscle memory)
 │   │   ├── types/
 │   │   └── utils/            # api-key-manager.ts, caller-identity.ts

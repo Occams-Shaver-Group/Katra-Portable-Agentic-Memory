@@ -88,6 +88,8 @@ A conversation turn enters through one of:
 **File:** `services/background-processor.js`
 **Interval:** Every 30 seconds
 
+**Attention gate (Phase 4):** each conversation event is scored by the `SalienceService` (`scoreEventSalience` → `computeStampedSalience`) at the attention gate before extraction is chosen. The trace-ready signal row is persisted to `salience_inputs` for the event's identity — bounded per identity (newest 100 rows), numbers only, and a personal kind that never carries a `shared_id`. The event's tier yields a `ProcessingDirective`, and `shouldUseFullExtraction()` uses that processing directive (with the `emotional_tags.caution` override) to choose full versus lightweight extraction. A scoring failure falls back to full extraction.
+
 `BackgroundProcessor.processUnprocessedEvents()`:
 
 1. Queries `episodic_events` for `metadata.processed: false` (up to 50 at a time)
