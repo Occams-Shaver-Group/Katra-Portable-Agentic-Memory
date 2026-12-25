@@ -470,10 +470,10 @@ describe('the priors reach the operator PLAN (the brief’s Learn step)', () => 
   });
 
   it('the engine records the adjustment on the run’s stored operator plan', async () => {
-    const { runImaginationCycle } = await import('../../src/services/processing/imagination-service.js');
+    const { runImaginationEngine } = await import('../../src/services/processing/imagination-service.js');
     await seedScenario(db);
 
-    const plain = await runImaginationCycle(db.asDb(), {
+    const plain = await runImaginationEngine(db.asDb(), {
       userId: OPERATOR_USER,
       missionId: SCENARIO_MISSION,
       cycleId: 'cycle_no_priors',
@@ -499,7 +499,7 @@ describe('the priors reach the operator PLAN (the brief’s Learn step)', () => 
       ],
       basis: 'test priors',
     };
-    const adjusted = await runImaginationCycle(db.asDb(), {
+    const adjusted = await runImaginationEngine(db.asDb(), {
       userId: OPERATOR_USER,
       missionId: SCENARIO_MISSION,
       cycleId: 'cycle_with_priors',
