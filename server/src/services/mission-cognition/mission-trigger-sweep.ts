@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from 'mongodb';
 import { COLLECTIONS } from './collections.js';
+import { emitMissionEvent } from './event-rail.js';
 import { evaluateTriggers, missionStallDays } from './uncertainty-triggers.js';
 import type { FiredTrigger } from '../../types/cognitive-control.js';
 
@@ -34,7 +35,21 @@ export interface TriggerSweepRecord {
   /** mission_ids where `mission_stalled` fired. The signal, in one place. */
   stalled: string[];
   missions: SweptMission[];
+  /** How many `trigger.fired` mission events this sweep emitted. */
+  events_emitted: number;
   errors: Array<{ mission_id: string; error: string }>;
+}
+
+function triggerSignature(fired: FiredTrigger[]): string {
+  return fired
+    .map(f => `${f.trigger}:${f.entry_id ?? ''}`)
+    .sort()
+    .join('|');
+}
+
+function triggerSummary(fired: FiredTrigger[]): string {
+  const names = [...new Set(fired.map(f => f.trigger))].sort().join(', ');
+  return `${fired.length} trigger(s) fired: ${names}`;
 }
 
 const DEFAULT_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
@@ -100,10 +115,42 @@ export async function sweepActiveMissions(
     missions_with_triggers: missions.filter(m => m.fired.length > 0).length,
     stalled,
     missions,
+    events_emitted: 0,
     errors,
   };
 
   if (opts.persist !== false) {
+    // Read the previous sweep BEFORE inserting this one: it is the dedupe
+    // baseline for which missions were already announced on the event rail.
+    const previous = (await db
+      .collection(COLLECTIONS.triggerSweeps)
+      .find({}, { sort: { swept_at: -1, _id: -1 }, limit: 1 })
+      .toArray()) as unknown as TriggerSweepRecord[];
+    const previousSignatures = new Map<string, string>();
+    for (const mission of previous[0]?.missions ?? []) {
+      previousSignatures.set(mission.mission_id, triggerSignature(mission.fired));
+    }
+
+    for (const mission of missions) {
+      if (mission.fired.length === 0) continue;
+      if (previousSignatures.get(mission.mission_id) === triggerSignature(mission.fired)) continue;
+      try {
+        await emitMissionEvent(db, {
+          mission_id: mission.mission_id,
+          event_type: 'trigger.fired',
+          version: mission.version,
+          summary: triggerSummary(mission.fired),
+        });
+        record.events_emitted += 1;
+      } catch (err) {
+        // An emission failure must not cost the sweep; it is recorded by name.
+        errors.push({
+          mission_id: mission.mission_id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
     await db.collection(COLLECTIONS.triggerSweeps).insertOne({ ...record } as never);
   }
   return record;
