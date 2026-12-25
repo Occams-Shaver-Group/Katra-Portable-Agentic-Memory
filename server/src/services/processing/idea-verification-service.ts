@@ -50,6 +50,7 @@ import { IdeaArchiveService, privateDoc, type IdeaSeed } from './idea-archive-se
 import type { OperatorPriorAdjustment, OperatorPriorInput } from './imagination-operators.js';
 import { COLLECTIONS } from '../mission-cognition/collections.js';
 import { MissionStateService } from '../mission-cognition/mission-state-service.js';
+import { moreRestrictive } from '../../kernel/authority/index.js';
 import type { AuthorityClass } from '../../types/cognitive-control.js';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 
@@ -88,21 +89,33 @@ export const TEST_STRATEGY_AUTHORITY: Record<string, AuthorityClass> = {
   simulation: 'A',
 };
 
-/** A, B, C — A is the widest authority (see `AuthorityClass`). */
-export const AUTHORITY_RANK: Record<string, number> = { A: 3, B: 2, C: 1 };
-
 /** The mission authority that an unclassified test requires by default. */
 export const DEFAULT_TEST_AUTHORITY: AuthorityClass = 'B';
 
+const AUTHORITY_CLASSES: readonly AuthorityClass[] = ['A', 'B', 'C'];
+
+function asAuthorityClass(value: unknown): AuthorityClass | null {
+  return value === 'A' || value === 'B' || value === 'C' ? value : null;
+}
+
+/**
+ * A, B, C — A is the widest authority (see `AuthorityClass`). The ranking is
+ * derived from the kernel's `moreRestrictive`: a class's rank is how many of
+ * the three classes it permits (A permits 3, B permits 2, C permits 1), so
+ * the ordering cannot drift from the kernel's.
+ */
 export function authorityRank(value: unknown): number {
-  return AUTHORITY_RANK[String(value ?? '')] ?? 0;
+  const cls = asAuthorityClass(value);
+  if (!cls) return 0;
+  return AUTHORITY_CLASSES.filter((candidate) => moreRestrictive(candidate, cls) === candidate).length;
 }
 
 /** True when `missionAuthority` may execute a test that needs `required`. */
 export function authorityPermits(missionAuthority: unknown, required: unknown): boolean {
-  const have = authorityRank(missionAuthority);
-  const need = authorityRank(required);
-  return need > 0 && have >= need;
+  const have = asAuthorityClass(missionAuthority);
+  const need = asAuthorityClass(required);
+  if (!have || !need) return false;
+  return moreRestrictive(have, need) === need;
 }
 
 // ── Ranking ────────────────────────────────────────────────────────────────

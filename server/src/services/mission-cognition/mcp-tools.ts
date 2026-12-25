@@ -23,6 +23,7 @@ import { SchedulerService } from './scheduler-service.js';
 import { DELTA_TYPES } from './state-delta-service.js';
 import { normaliseHumanGate } from './human-gate.js';
 import { runWithUsageOrigin } from '../infrastructure/llm-usage-ledger.js';
+import { resolveEffectiveClass } from '../../kernel/authority/index.js';
 import type { AuthorityClass, CognitiveBatonDraft, StateDeltaDraft } from '../../types/cognitive-control.js';
 
 const AuthorityClassSchema = z.enum(['A', 'B', 'C']);
@@ -412,12 +413,11 @@ function text(message: string): TextContent[] {
   return [{ type: 'text', text: message }];
 }
 
-function resolveActor(caller: CallerIdentity, requestedOwner?: string): { actor: string; owner: string; authorityCap: AuthorityClass | null } {
-  // Untrusted callers cannot act as or create for another identity, and cannot declare class A.
+function resolveActor(caller: CallerIdentity, requestedOwner?: string): { actor: string; owner: string } {
+  // Untrusted callers cannot act as or create for another identity.
   const actor = caller.user_id;
   const owner = caller.trusted && requestedOwner ? requestedOwner : actor;
-  const authorityCap: AuthorityClass | null = caller.trusted ? null : 'B';
-  return { actor, owner, authorityCap };
+  return { actor, owner };
 }
 
 async function canViewMission(missionId: string, caller: CallerIdentity): Promise<boolean> {
@@ -451,11 +451,14 @@ export async function handleCognitiveTool(
   switch (name) {
     case 'create_mission_v2': {
       const input = createMissionV2Input.parse(args);
-      const { owner, authorityCap } = resolveActor(caller, input.owner_id);
+      const { owner } = resolveActor(caller, input.owner_id);
       if (mode !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
-      const requested: AuthorityClass = input.authority_class ?? 'B';
+      const declared: AuthorityClass = input.authority_class ?? 'B';
       // Untrusted callers are capped at B; class A requires a trusted caller.
-      const authority: AuthorityClass = authorityCap && requested === 'A' ? 'B' : requested;
+      const authority: AuthorityClass = resolveEffectiveClass(declared, {
+        trust: caller.trusted ? 'trusted' : 'untrusted',
+        callerId: caller.user_id,
+      }).effectiveClass;
       const criteria = input.success_criteria.map((c, i) =>
         typeof c === 'string'
           ? { id: `c${i + 1}`, description: c, status: 'unmet' as const }
@@ -675,6 +678,10 @@ async function handleSchedulerTool(name: string, args: unknown, caller: CallerId
       if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const { measureCognitiveCost } = await import('./cost-model.js');
       const measured = await measureCognitiveCost(db, input.mission_id);
+      const authority_class = resolveEffectiveClass(input.authority_class, {
+        trust: caller.trusted ? 'trusted' : 'untrusted',
+        callerId: caller.user_id,
+      }).effectiveClass;
       const now = new Date().toISOString();
       const item = {
         schema_version: '1.0',
@@ -683,7 +690,7 @@ async function handleSchedulerTool(name: string, args: unknown, caller: CallerId
         description: input.description,
         mode: input.mode,
         status: 'queued' as const,
-        authority_class: input.authority_class,
+        authority_class,
         trigger: 'manual' as const,
         features: {
           mission_impact: 1,
