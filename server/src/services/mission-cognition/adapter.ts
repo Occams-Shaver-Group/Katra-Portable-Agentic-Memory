@@ -14,10 +14,12 @@
 // Part of the no-publish branch feat/cognitive-control-local.
 import type { Db } from 'mongodb';
 import { COLLECTIONS } from './collections.js';
+import { emitMissionEvent } from './event-rail.js';
 import type { AuthorityClass, MissionObjective, MissionState } from '../../types/cognitive-control.js';
 
 interface LegacyMission {
   _id: string;
+  id?: string;
   user_id?: string;
   status?: string;
   meta_goal?: string;
@@ -83,5 +85,66 @@ export async function adoptLegacyMission(db: Db, legacyMissionId: string): Promi
 
   const state = adaptLegacyMission(legacy as unknown as LegacyMission);
   await db.collection(COLLECTIONS.missionStates).insertOne(state);
+  return state;
+}
+
+export interface LegacyAdoptionCaller { user_id: string; trusted: boolean }
+
+function isDuplicateKeyError(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null;
+  return e?.code === 11000 || /E11000/.test(String(e?.message ?? ''));
+}
+
+/**
+ * First-access adoption of a legacy `memory_missions` record into the unified
+ * `mission_states` store. Returns the unified state when the mission exists
+ * (before or after adoption), or null when no legacy mission is visible to the
+ * caller. Idempotent and race-safe.
+ */
+export async function adoptLegacyMissionForCaller(
+  db: Db,
+  legacyMissionId: string,
+  caller: LegacyAdoptionCaller,
+): Promise<MissionState | null> {
+  const existing = await db
+    .collection(COLLECTIONS.missionStates)
+    .findOne({ mission_id: legacyMissionId }, { projection: { _id: 0 } });
+  if (existing) return existing as unknown as MissionState;
+
+  const legacyColl = db.collection('memory_missions');
+  const legacy = (await legacyColl.findOne({ _id: legacyMissionId } as any))
+    ?? (await legacyColl.findOne({ id: legacyMissionId } as any));
+  if (!legacy) return null;
+
+  const record = legacy as unknown as LegacyMission & { _id?: string; id?: string };
+  const visible = caller.trusted
+    || record.user_id === caller.user_id
+    || Boolean(record.shared_id);
+  if (!visible) return null;
+
+  const state = adaptLegacyMission({ ...record, _id: record._id ?? record.id } as LegacyMission);
+  try {
+    await db.collection(COLLECTIONS.missionStates).insertOne(state);
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      const raced = await db
+        .collection(COLLECTIONS.missionStates)
+        .findOne({ mission_id: legacyMissionId }, { projection: { _id: 0 } });
+      if (raced) return raced as unknown as MissionState;
+    }
+    throw err;
+  }
+
+  try {
+    await emitMissionEvent(db, {
+      mission_id: state.mission_id,
+      event_type: 'mission.adopted',
+      version: state.version,
+      summary: 'legacy mission adopted into mission_states',
+    });
+  } catch (err) {
+    console.warn('   ⚠️ mission.adopted event emit failed (state already adopted):', (err as Error).message);
+  }
+
   return state;
 }
