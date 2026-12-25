@@ -392,8 +392,9 @@ describe('MCP surface — the docs state the measured flag-gated additions', () 
     });
     expect(combined.length).toBe(withoutFlag.length + 11);
     expect(combinedPromoted.length).toBe(combined.length + 1);
-    expect(withCognitive.length).toBe(withPromotion.length + 26);
-    expect(withScheduler.length).toBe(withPromotion.length + 39);
+    // Since Phase 4 `COGNITIVE_CONTROL_ENABLED` defaults to `write`, so `withCognitive` (explicit `read`) equals the default surface; only the `COGNITIVE_SCHEDULER_MODE`-gated family still adds its 13 tools.
+    expect(withCognitive.length).toBe(withPromotion.length);
+    expect(withScheduler.length).toBe(withPromotion.length + 13);
     expect(all.length).toBe(withScheduler.length + 1);
     for (const total of [
       withFlag.length,
@@ -469,8 +470,9 @@ describe('MCP surface — the docs state the measured flag-gated additions', () 
     // ITER-9 grew the imagination family from 8+1 to 10+1 tools.
     expect(withImagination.length).toBe(withTeam.length + 10);
     expect(withPromotion.length).toBe(withTeam.length + 11);
-    expect(withCognitive.length).toBe(withTeam.length + 26);
-    expect(withScheduler.length).toBe(withTeam.length + 39);
+    // Since Phase 4 `COGNITIVE_CONTROL_ENABLED` defaults to `write`, so `withCognitive` (explicit `read`) equals the default surface; only the `COGNITIVE_SCHEDULER_MODE`-gated family still adds its 13 tools.
+    expect(withCognitive.length).toBe(withTeam.length);
+    expect(withScheduler.length).toBe(withTeam.length + 13);
     expect(everything.length).toBe(withScheduler.length + 12); // +1 personality, +11 imagination family
     for (const total of [
       withTeam.length,

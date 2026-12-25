@@ -253,6 +253,7 @@ describe('bootstrapKernel idempotence', () => {
 
 describe('mission-cognition index provider', () => {
   it('is not registered and never runs when COGNITIVE_CONTROL_ENABLED is off', async () => {
+    process.env.COGNITIVE_CONTROL_ENABLED = 'off';
     const result = await bootstrapKernel();
 
     expect(result.missionCognitionIndexProviderRegistered).toBe(false);
