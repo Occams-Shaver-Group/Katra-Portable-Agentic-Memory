@@ -25,6 +25,7 @@ import { capExtractionFanOut } from './extraction-fanout.js';
 import { nextCursor, planExtractionDelta } from './extraction-delta.js';
 import { sweepActiveMissions, triggerSweepIntervalMs } from '../mission-cognition/mission-trigger-sweep.js';
 import { drainMissionEvents } from '../mission-cognition/mission-event-consumer.js';
+import { runCognitionSchedulerPass } from '../mission-cognition/scheduler-runner.js';
 import { DEFAULT_LEASE_TTL_SECONDS } from '../../kernel/scheduler/leader-lease.js';
 
 // Stable per-process identifier for processing_log rows. Lease ownership is a
@@ -124,6 +125,12 @@ export class BackgroundProcessor {
       });
       if (drained.consumed > 0 || drained.failed > 0) {
         console.log(`📨 mission events: ${drained.consumed} consumed, ${drained.failed} failed`);
+      }
+      const schedulerPass = await runCognitionSchedulerPass(db);
+      if (schedulerPass.missions_ranked > 0 || schedulerPass.errors.length > 0) {
+        console.log(
+          `🧭 cognition scheduler (${schedulerPass.mode}): ${schedulerPass.missions_ranked}/${schedulerPass.missions_scanned} mission(s) ranked, ${schedulerPass.decisions_recorded} decision(s)`,
+        );
       }
     } catch (err) {
       console.error('❌ trigger sweep failed:', err instanceof Error ? err.message : err);
