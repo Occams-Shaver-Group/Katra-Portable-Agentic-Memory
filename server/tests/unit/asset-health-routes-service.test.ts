@@ -85,6 +85,10 @@ vi.mock('../../src/kernel/observability/health-service.js', () => ({
   is_redis_healthy: async () => state.redisHealthy,
 }));
 
+vi.mock('../../src/services/integration/connector-registry.js', () => ({
+  getConnectorHealthSummary: async () => ({ total: 2, healthy: 1, disabled: 1, unhealthy: 0 }),
+}));
+
 import { createAssetUploadUrl } from '../../src/services/orchestration/asset-routes-service.js';
 import {
   getHealthReport,
@@ -257,6 +261,7 @@ describe('getHealthReport / getLlmServiceStatus', () => {
       },
       version: '1.0.0',
       memory_integrity: { total_memories: 42, orphaned: 0 },
+      connectors: { total: 2, healthy: 1, disabled: 1, unhealthy: 0 },
     });
   });
 
@@ -280,6 +285,7 @@ describe('getHealthReport / getLlmServiceStatus', () => {
       },
       version: '1.0.0',
       memory_integrity: { total_memories: 0, orphaned: 0 },
+      connectors: { total: 2, healthy: 1, disabled: 1, unhealthy: 0 },
     });
   });
 
