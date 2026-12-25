@@ -78,7 +78,7 @@ import {
   environmentBudget,
   generateImaginationSeeds,
   resolveBudget,
-  runImaginationCycle,
+  runImaginationEngine,
   stripVolatile,
   portfolioDigest,
   walkDistantAssociations,
@@ -590,7 +590,7 @@ afterEach(() => {
 describe('imagination engine — a full cycle over the frozen fixture', () => {
   it('produces schema-valid, evidence-linked seeds and admits them into cells', async () => {
     const fixture = await seedFixture();
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-one',
@@ -647,7 +647,7 @@ describe('imagination engine — a full cycle over the frozen fixture', () => {
 
   it('replays the same cycle instead of calling the model twice', async () => {
     const fixture = await seedFixture();
-    const first = await runImaginationCycle(db.asDb(), {
+    const first = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-replay',
@@ -657,7 +657,7 @@ describe('imagination engine — a full cycle over the frozen fixture', () => {
     const seedsBefore = db.collection(SEEDS).docs.length;
     const callsBefore = llmCalls();
 
-    const second = await runImaginationCycle(db.asDb(), {
+    const second = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-replay',
@@ -678,7 +678,7 @@ describe('imagination engine — a full cycle over the frozen fixture', () => {
     await seedFixture({ graph: true });
     db.collection('salience_traces').docs.length = 0;
     await expect(
-      runImaginationCycle(db.asDb(), {
+      runImaginationEngine(db.asDb(), {
         userId: OTHER.user_id,
         missionId: MISSION,
         cycleId: 'cycle-no-trace',
@@ -762,13 +762,13 @@ describe('imagination engine — reproducibility', () => {
     };
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-25T00:00:00.000Z'));
-    const first = await runImaginationCycle(db.asDb(), options);
+    const first = await runImaginationEngine(db.asDb(), options);
 
     // Reset the feature's own collections — the archive is an INPUT to a run,
     // so holding it constant is what makes the two runs comparable.
     for (const name of ALL_IMAGINATION_COLLECTIONS) db.collection(name).docs.length = 0;
     vi.setSystemTime(new Date('2026-12-24T23:59:59.000Z'));
-    const second = await runImaginationCycle(db.asDb(), options);
+    const second = await runImaginationEngine(db.asDb(), options);
 
     const payload = (result: typeof first) => ({
       digest: result.portfolio_digest,
@@ -897,7 +897,7 @@ describe('imagination operators — the plan', () => {
     expect(JSON.stringify(again.plan)).toBe(JSON.stringify(explore.plan));
 
     // The disposition is recorded on the run, and it never becomes evidence.
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-disposition',
@@ -914,7 +914,7 @@ describe('imagination operators — the plan', () => {
 
   it('records why each operator ran, and never invents a trace signal id', async () => {
     const fixture = await seedFixture();
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-plan',
@@ -1006,7 +1006,7 @@ describe('imagination engine — the distant-association walk', () => {
 describe('imagination engine — diversity and dedupe inside one cycle', () => {
   it('a 6-seed portfolio spans ≥3 descriptor dimensions and yields ≥3 new cells', async () => {
     const fixture = await seedFixture();
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-diversity',
@@ -1058,7 +1058,7 @@ describe('imagination engine — diversity and dedupe inside one cycle', () => {
       return { seeds };
     };
 
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-collapse',
@@ -1409,7 +1409,7 @@ describe('imagination archive — changed-premise re-entry', () => {
       return { seeds: operators.map((operator, index) => operational(operator, index)) };
     };
 
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-reentry-run',
@@ -1494,7 +1494,7 @@ describe('imagination archive — changed-premise re-entry', () => {
 describe('imagination lineage', () => {
   it('gives every admitted seed a lineage row, and links a mutated child to its parent', async () => {
     const fixture = await seedFixture();
-    const first = await runImaginationCycle(db.asDb(), {
+    const first = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-lineage-1',
@@ -1532,7 +1532,7 @@ describe('imagination lineage', () => {
       return imaginationOutput(prompt);
     };
 
-    const second = await runImaginationCycle(db.asDb(), {
+    const second = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-lineage-2',
@@ -1681,7 +1681,7 @@ describe('imagination engine — cheap tests and deterministic ranking', () => {
       actorId: OWNER.user_id,
       seed: 'ranking-seed',
     };
-    const first = await runImaginationCycle(db.asDb(), options);
+    const first = await runImaginationEngine(db.asDb(), options);
     for (const seed of first.seeds) {
       expect(seed.cheapest_test.length).toBeGreaterThan(0);
       expect(seed.expected_information_gain).toBeGreaterThanOrEqual(0);
@@ -1766,7 +1766,7 @@ describe('imagination engine — budgets', () => {
     process.env.FOCUSED_IMAGINATION_MAX_OPERATORS = '4';
     process.env.FOCUSED_IMAGINATION_MAX_LLM_CALLS = '1';
 
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-budget',
@@ -1809,7 +1809,7 @@ describe('imagination engine — budgets', () => {
     const fixture = await seedFixture();
     process.env.FOCUSED_IMAGINATION_MAX_OPERATORS = '6';
     process.env.FOCUSED_IMAGINATION_MAX_LLM_CALLS = '1';
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-afford',
@@ -1854,7 +1854,7 @@ describe('imagination engine — hostile model output', () => {
       return { seeds };
     };
 
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-hostile',
@@ -1895,7 +1895,7 @@ describe('imagination engine — hostile model output', () => {
       return { seeds: [] };
     };
 
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-unusable',
@@ -1922,7 +1922,7 @@ describe('imagination engine — hostile model output', () => {
       void prompt;
       throw new Error('provider exploded');
     };
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-provider-fail',
@@ -1949,7 +1949,7 @@ describe('imagination engine — hostile model output', () => {
       });
       return { seeds };
     };
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-bridge-junk',
@@ -1973,7 +1973,7 @@ describe('imagination engine — hostile model output', () => {
 describe('imagination engine — privacy', () => {
   it('never writes a shared_id, and never even imports a journal writer', async () => {
     const fixture = await seedFixture();
-    await runImaginationCycle(db.asDb(), {
+    await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-privacy',
@@ -2024,7 +2024,7 @@ describe('imagination engine — privacy', () => {
     db.collection('consolidation_runs').docs.push({ period: 'weekly', last_run: 42 });
     const before = freezeJournalFamily();
 
-    await runImaginationCycle(db.asDb(), {
+    await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-journal',
@@ -2037,7 +2037,7 @@ describe('imagination engine — privacy', () => {
 
   it('the coverage view carries no seed statement, mechanism or why text', async () => {
     const fixture = await seedFixture();
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-coverage',
@@ -2204,7 +2204,7 @@ describe('imagination engine — the FOCUSED_IMAGINATION gate and caller pinning
 
   it('a trusted caller may name another identity, and the rows are attributed to it', async () => {
     const fixture = await seedFixture();
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-trusted',
@@ -2729,7 +2729,7 @@ describe('imagination archive — the refinement pass (padding, duplicates, iden
       return { seeds: [seed, { ...seed }] };
     };
 
-    const result = await runImaginationCycle(db.asDb(), {
+    const result = await runImaginationEngine(db.asDb(), {
       userId: OWNER.user_id,
       missionId: fixture.missionId,
       cycleId: 'cycle-same-content',

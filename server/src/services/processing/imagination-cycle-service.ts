@@ -97,7 +97,7 @@ import { IdeaArchiveService, privateDoc, type CoverageView } from './idea-archiv
 import {
   buildImaginationInputs,
   focusedImaginationEnabled,
-  runImaginationCycle as runImaginationEngineCycle,
+  runImaginationEngine,
   type ImaginationResult,
 } from './imagination-service.js';
 import {
@@ -1125,10 +1125,11 @@ async function executeCycle(
   }
   let imagination: ImaginationResult;
   try {
-    imagination = await runImaginationEngineCycle(db, {
+    imagination = await runImaginationEngine(db, {
       userId,
       missionId,
       cycleId,
+      traceId: trace.trace_id,
       trigger,
       actorId,
       // The run's PRNG seed is the cycle id: the cycle is the unit a replay

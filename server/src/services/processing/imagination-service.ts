@@ -1385,6 +1385,11 @@ export interface ImaginationArgs {
   userId: string;
   missionId: string;
   cycleId?: string;
+  /**
+   * The EXACT salience trace this run reads, scoped to the caller's identity
+   * and mission. When omitted the engine reads the mission's newest trace.
+   */
+  traceId?: string;
   trigger?: string;
   actorId?: string;
   /** The PRNG seed. Defaults to a hash of the mission's problem-state digest. */
@@ -1484,9 +1489,21 @@ export class ImaginationService {
     if (!mission) throw new ImaginationError(`mission state not found: ${missionId}`, 'mission_not_found');
 
     // The trace is READ, never written: this feature consumes ITER-5's output.
-    const traces = await new FocusedConsolidationService(this.db).getTraces(userId, { missionId, limit: 1 });
+    // With an explicit `traceId` the engine reads THAT trace (the one the cycle
+    // produced), never "whatever trace is newest".
+    const requestedTraceId = nonEmpty(args.traceId);
+    const traces = await new FocusedConsolidationService(this.db).getTraces(
+      userId,
+      requestedTraceId ? { missionId, traceId: requestedTraceId, limit: 1 } : { missionId, limit: 1 },
+    );
     const trace = traces[0] ?? null;
     if (!trace) {
+      if (requestedTraceId) {
+        throw new ImaginationError(
+          `salience trace not found: ${requestedTraceId} for mission ${missionId}`,
+          'no_salience_trace',
+        );
+      }
       throw new ImaginationError(
         `no salience trace for mission ${missionId} under ${userId} — run focused consolidation first`,
         'no_salience_trace',
@@ -1869,7 +1886,10 @@ export class ImaginationService {
   }
 }
 
-/** Convenience entry point used by the MCP handler. */
-export async function runImaginationCycle(db: Db, args: ImaginationArgs): Promise<ImaginationResult> {
+/**
+ * Engine entry point — used by the Imagination Cycle Orchestrator
+ * (`imagination-cycle-service.ts`).
+ */
+export async function runImaginationEngine(db: Db, args: ImaginationArgs): Promise<ImaginationResult> {
   return new ImaginationService(db).run(args);
 }
