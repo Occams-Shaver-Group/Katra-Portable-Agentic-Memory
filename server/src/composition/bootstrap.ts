@@ -23,6 +23,7 @@ import { get_llm_config_from_db, llmService } from '../services/infrastructure/l
 import { embeddingService } from '../services/infrastructure/embedding-service.js';
 import { registerMissionCognitionIndexProvider } from '../services/mission-cognition/index-registration.js';
 import { registerMemoryPorts } from './adapters/memory-ports.js';
+import { registerConsolidationConsumers } from './adapters/consolidation-consumers.js';
 
 export interface BootstrapOptions {
   /**
@@ -54,6 +55,9 @@ let bootstrapInFlight: Promise<KernelBootstrapResult> | null = null;
 async function runBootstrap(options: BootstrapOptions): Promise<KernelBootstrapResult> {
   // Wire Memory Access ports to their real block implementations (idempotent).
   registerMemoryPorts();
+
+  // Register the consolidation output bus consumers (idempotent).
+  await registerConsolidationConsumers();
 
   // Register index providers BEFORE connecting: connect_to_mongodb runs
   // runDatabaseMigrations, which invokes every registered provider once.

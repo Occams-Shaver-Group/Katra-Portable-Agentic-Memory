@@ -1,25 +1,33 @@
 /**
- * Consolidation Output Bus — Distribution layer for MemoryConsolidator results.
+ * Consolidation Output Bus — typed pub/sub for MemoryConsolidator results.
  *
- * After each consolidation cycle, this bus receives the UserMemoryProfile and:
- *  1. Updates the MotivationalEngine drive states (coherence, novelty, connection, growth)
- *  2. Stores the profile as a tagged semantic fact for future retrieval
- *  3. Notifies downstream subscribers (e.g., autonomous trigger, identity kernel)
+ * After each consolidation cycle, this bus receives the typed
+ * ConsolidationProfile and fans it out to every registered subscriber. The
+ * side effects (MotivationalEngine drive update, semantic-fact summary write,
+ * EmotionalContextService updates) live in the subscribers, registered at
+ * boot by the composition root.
  *
  * Design: Singleton, following the pattern of EmbeddingService / ReflectionStore.
- * MotivationalEngine is lazily imported at runtime to avoid circular dependencies.
  */
 
-import { get_database } from '../../database/connection.js';
-import { stableContentHash } from './content-hash-utils.js';
 import type { UserMemoryProfile } from '../memory/memory-consolidator.js';
 
-type ConsolidationCallback = (profile: UserMemoryProfile) => void | Promise<void>;
+export interface SleepConsolidationMeta {
+  period: 'daily' | 'weekly' | 'monthly';
+  narrative: string;
+  emotionalArcs?: unknown;
+}
+
+export type ConsolidationProfile = UserMemoryProfile & {
+  __sleep_consolidation?: SleepConsolidationMeta;
+};
+
+export type ConsolidationCallback = (profile: ConsolidationProfile) => void | Promise<void>;
 
 export class ConsolidationOutputBus {
   private static instance: ConsolidationOutputBus;
   private subscribers: ConsolidationCallback[] = [];
-  private lastProfile: UserMemoryProfile | null = null;
+  private lastProfile: ConsolidationProfile | null = null;
   private lastRun: Date | null = null;
 
   private constructor() {}
@@ -36,21 +44,22 @@ export class ConsolidationOutputBus {
     this.subscribers.push(callback);
   }
 
+  /** Number of registered subscribers (diagnostics / tests). */
+  subscriberCount(): number {
+    return this.subscribers.length;
+  }
+
   /**
    * Publish a consolidation result. This is the primary entry point,
-   * called by MemoryConsolidator after buildUserMemoryProfile completes.
+   * called by MemoryConsolidator after buildUserMemoryProfile completes and
+   * by SleepConsolidationService after a reflection is stored.
    */
-  async publish(profile: UserMemoryProfile): Promise<void> {
+  async publish(profile: ConsolidationProfile): Promise<void> {
     this.lastProfile = profile;
     this.lastRun = new Date();
 
-    // 1. Update drive states via MotivationalEngine
-    await this._updateDriveStates(profile);
-
-    // 2. Store profile as a tagged semantic fact
-    await this._storeAsSemanticFact(profile);
-
-    // 3. Notify subscribers
+    // Notify subscribers in registration order. A failing subscriber must
+    // never reject publish or stop the remaining subscribers.
     for (const subscriber of this.subscribers) {
       try {
         await subscriber(profile);
@@ -61,82 +70,13 @@ export class ConsolidationOutputBus {
   }
 
   /** Get the most recent consolidation profile (or null if never run). */
-  getLastProfile(): UserMemoryProfile | null {
+  getLastProfile(): ConsolidationProfile | null {
     return this.lastProfile;
   }
 
   /** Get the timestamp of the last consolidation run. */
   getLastRun(): Date | null {
     return this.lastRun;
-  }
-
-  // ── Private ───────────────────────────────────────────────────────
-
-  private async _updateDriveStates(profile: UserMemoryProfile): Promise<void> {
-    try {
-      // Lazy import to avoid circular dependency at module load time
-      const { MotivationalEngine } = await import('../processing/motivational-engine.js');
-      const engine = MotivationalEngine.get_instance();
-      engine.receiveConsolidationResult({
-        expertiseCount: profile.expertiseAreas?.length ?? 0,
-        interestCount: profile.interestAreas?.length ?? 0,
-        entityCount: profile.keyEntities?.length ?? 0,
-        knowledgeEvolution: undefined,
-        // Cast to match MotivationalEngine's expected parameter shapes
-        activityPatterns: profile.activityPatterns as any,
-        communicationStyle: profile.communicationStyle as any,
-        memoryStats: profile.memoryStats as any,
-      });
-    } catch (err) {
-      console.error('[ConsolidationOutputBus] drive state update failed:', err);
-    }
-  }
-
-  private async _storeAsSemanticFact(profile: UserMemoryProfile): Promise<void> {
-    try {
-      const db = get_database();
-      if (!db) return;
-
-      const summary: Record<string, unknown> = {
-        type: 'consolidation_output',
-        user_id: profile.userId,
-        expertise_domains: profile.expertiseAreas?.map((e: any) => e.domain) ?? [],
-        interest_areas: profile.interestAreas?.map((i: any) => i.topic) ?? [],
-        top_entities: profile.keyEntities?.slice(0, 10).map((e: any) => e.entityName) ?? [],
-        knowledge_depth_trend: 'stable',
-        total_conversation_turns: profile.activityPatterns?.length ?? 0,
-        communication_formality: profile.communicationStyle?.formalityLevel ?? 'unknown',
-        memory_stats: profile.memoryStats ?? {},
-        consolidation_run_at: new Date().toISOString(),
-      };
-
-      const factContent = `Consolidation run for ${profile.userId}: ${(summary.expertise_domains as any[]).length} expertise areas, ${(summary.interest_areas as any[]).length} interests, ${(summary.top_entities as any[]).length} key entities. Knowledge depth trend: ${summary.knowledge_depth_trend}.`;
-      // Dedupe via the same stable content hash the semantic-fact manager
-      // uses — one row per (user, content), updated in place each run.
-      const contentHash = stableContentHash(profile.userId, factContent);
-      await db.collection('semantic_facts').findOneAndUpdate(
-        { content_hash: contentHash },
-        {
-          $set: {
-            ...summary,
-            content: factContent,
-            content_hash: contentHash,
-            user_id: profile.userId,
-            content_length: [...factContent].length,
-            category: 'fact',
-            source: 'consolidation-output-bus',
-            confidence: 0.9,
-            tags: ['consolidation-output', 'memory-profile', 'drive-system'],
-            updated_at: new Date(),
-          },
-          $setOnInsert: { created_at: new Date() },
-          $inc: { extraction_count: 1 },
-        },
-        { upsert: true }
-      );
-    } catch (err) {
-      console.error('[ConsolidationOutputBus] semantic fact storage failed:', err);
-    }
   }
 }
 
