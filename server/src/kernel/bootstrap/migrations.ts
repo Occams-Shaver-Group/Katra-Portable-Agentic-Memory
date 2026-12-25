@@ -9,6 +9,7 @@ import { Db } from 'mongodb';
 import { initializeMemorySystemIndexes } from './index-management.js';
 import { dedupeAgentBeliefs } from './agent-beliefs-dedupe.js';
 import { runRegisteredIndexProviders } from './index-bootstrap.js';
+import { runRegisteredDataMigrations } from './data-migrations.js';
 
 export async function runDatabaseMigrations(db: Db): Promise<void> {
   console.log('🗄️ Running database migrations...');
@@ -33,6 +34,16 @@ export async function runDatabaseMigrations(db: Db): Promise<void> {
 
     const { ran, failed } = await runRegisteredIndexProviders(db);
     console.log(`🗃️ Index providers: ${ran.length} ran, ${failed.length} failed`);
+
+    try {
+      const { ran: dataRan, skipped: dataSkipped, failed: dataFailed } =
+        await runRegisteredDataMigrations(db);
+      console.log(
+        `Data migrations: ${dataRan.length} ran, ${dataSkipped.length} skipped, ${dataFailed.length} failed`,
+      );
+    } catch (error) {
+      console.error('  ⚠️ Data migrations runner failed:', error);
+    }
 
     console.log('✅ Database migrations completed successfully');
   } catch (error) {
