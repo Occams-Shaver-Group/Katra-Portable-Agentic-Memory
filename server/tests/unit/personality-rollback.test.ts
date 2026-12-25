@@ -70,8 +70,8 @@ import {
   notePersonalityDeprecation,
   resetDeprecationThrottle,
   utcDay,
-} from '../../src/services/integration/personality-deprecation-telemetry.js';
-import { personalityConfigKey, resolvePersonalityConfig } from '../../src/services/integration/personality-config-service.js';
+} from '../../src/services/orchestration/personality-deprecation-telemetry.js';
+import { personalityConfigKey, resolvePersonalityConfig } from '../../src/services/orchestration/personality-config-service.js';
 import { validateDeprecationEventRow } from '../../src/types/memory.js';
 import { PERSONAL_KINDS } from '../../src/services/memory/write-scope-policy.js';
 

@@ -12,7 +12,6 @@ import * as legacyLlmService from '../../src/services/infrastructure/llm-service
 import * as kernelLlmService from '../../src/kernel/llm/llm-service.js';
 import * as legacyUsageLedger from '../../src/services/infrastructure/llm-usage-ledger.js';
 import * as kernelUsageLedger from '../../src/kernel/llm/llm-usage-ledger.js';
-import * as legacyCapabilityCard from '../../src/services/integration/capability-card.js';
 import * as kernelCapabilityCard from '../../src/kernel/llm/capability-card.js';
 import * as legacyEmbeddingService from '../../src/services/infrastructure/embedding-service.js';
 import * as kernelEmbeddingService from '../../src/kernel/embedding/embedding-service.js';
@@ -67,8 +66,10 @@ describe('kernel adapter shims — identity', () => {
     expect(legacyUsageLedger.extractUsage).toBe(kernelUsageLedger.extractUsage);
   });
 
-  it('capability-card shim re-exports the kernel module instance', () => {
-    expectSameRuntimeExports(legacyCapabilityCard, kernelCapabilityCard);
+  it('capability-card resolves to the single kernel module instance', async () => {
+    const reimported = await import('../../src/kernel/llm/capability-card.js');
+    expect(reimported).toBe(kernelCapabilityCard);
+    expect(Object.keys(kernelCapabilityCard)).toEqual(['CAPABILITY_CARD']);
   });
 
   it('embedding-service shim re-exports the kernel module instance', () => {

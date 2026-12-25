@@ -13,7 +13,7 @@ import {
   updateTenant,
   regenerateApiKey,
   deleteTenant,
-} from '../services/integration/tenant-service.js';
+} from '../kernel/tenant/tenant-service.js';
 import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 
 export function create_tenant_routes(): Hono {

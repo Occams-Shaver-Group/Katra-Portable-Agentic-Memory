@@ -16,7 +16,7 @@ import { getEpisodicEventManager } from '../memory/episodic-event-manager.js';
 import { TimeBlockSummarizer } from './time-block-summarizer.js';
 import { ProspectiveMemoryService } from '../memory/prospective-memory-service.js';
 import { embeddingService, MIN_CONTENT_LENGTH } from '../infrastructure/embedding-service.js';
-import { entityResolver } from '../integration/entity-resolver.js';
+import { entityResolver } from '../memory/entity-resolver.js';
 import { stableContentHash } from '../infrastructure/content-hash-utils.js';
 import { DecisionActionService } from './decision-action-service.js';
 import { scoreEventSalience, shouldUseFullExtraction } from './salience-service.js';

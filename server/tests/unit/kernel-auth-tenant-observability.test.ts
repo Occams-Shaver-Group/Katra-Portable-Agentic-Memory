@@ -13,7 +13,6 @@ import * as legacyApiKeyManager from '../../src/utils/api-key-manager.js';
 import * as kernelApiKeyManager from '../../src/kernel/auth/api-key-manager.js';
 import * as legacyAgentIdentity from '../../src/services/infrastructure/agent-identity.js';
 import * as kernelAgentIdentity from '../../src/kernel/auth/agent-identity.js';
-import * as legacyTenantService from '../../src/services/integration/tenant-service.js';
 import * as kernelTenantService from '../../src/kernel/tenant/tenant-service.js';
 import * as legacyPerformanceMonitoring from '../../src/middleware/performance-monitoring.js';
 import * as kernelPerformanceMonitoring from '../../src/kernel/observability/performance-monitoring.js';
@@ -80,9 +79,22 @@ describe('agent-identity kernel move', () => {
 });
 
 describe('tenant-service kernel move', () => {
-  it('services/integration/tenant-service shim re-exports the kernel module instance', () => {
-    expectSameRuntimeExports(legacyTenantService, kernelTenantService);
+  it('tenant-service is the single kernel module instance with the tenant API', async () => {
+    const reimported = await import('../../src/kernel/tenant/tenant-service.js');
+    expect(reimported).toBe(kernelTenantService);
     expect(typeof kernelTenantService.resolveTenant).toBe('function');
+    for (const name of [
+      'initTenantSystem',
+      'createTenant',
+      'resolveTenant',
+      'getTenant',
+      'listTenants',
+      'updateTenant',
+      'regenerateApiKey',
+      'deleteTenant',
+    ]) {
+      expect(typeof (kernelTenantService as Record<string, unknown>)[name], name).toBe('function');
+    }
   });
 });
 

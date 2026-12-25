@@ -7,7 +7,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
-import { getCompactionQueueService, getSemanticMemoryService, getMemorySynthesisService } from '../services/integration/knowledge-graph-factory.js';
+import { getCompactionQueueService, getSemanticMemoryService, getMemorySynthesisService } from '../services/orchestration/graph-routes-service.js';
 import { getCaller } from '../utils/caller-identity.js';
 
 /**

@@ -29,9 +29,9 @@ import { get_database } from '../../database/connection.js';
 import type { CallerIdentity } from '../../kernel/auth/caller-identity.js';
 import { cognitiveControlMode } from '../mission-cognition/index.js';
 import { killSwitchActive, schedulerMode } from '../mission-cognition/scheduler-mode.js';
-import { perIdentityPersonalityEnabled } from '../integration/personality-config-service.js';
+import { perIdentityPersonalityEnabled } from './personality-config-service.js';
 // ITER-11 (WS-3): the deprecation counters of the legacy personality record.
-import { countPersonalityDeprecationEvents } from '../integration/personality-deprecation-telemetry.js';
+import { countPersonalityDeprecationEvents } from './personality-deprecation-telemetry.js';
 // ITER-11 (WS-2): the ACTIVE descriptor space, so a refused IMAGINATION_BINS
 // is visible to an operator instead of silently ignored.
 import { descriptorSpaceReport } from '../processing/descriptor-space.js';

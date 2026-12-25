@@ -26,7 +26,7 @@ import {
   proposeBoundedDelta,
   resolvePersonalityConfig,
   updatePersonalityConfig,
-} from '../../src/services/integration/personality-config-service.js';
+} from '../../src/services/orchestration/personality-config-service.js';
 import { FakeDb } from '../helpers/fake-mongo.js';
 import { PERSONAL_KINDS } from '../../src/services/memory/write-scope-policy.js';
 import { validateDeltaProposalRow } from '../../src/types/memory.js';

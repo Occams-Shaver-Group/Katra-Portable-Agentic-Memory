@@ -74,7 +74,7 @@
 import type { Db } from 'mongodb';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { resolveWriteScope, stripSharedId } from '../memory/write-scope-policy.js';
-import { snapshotPersonalityConfig } from '../integration/personality-config-service.js';
+import { snapshotPersonalityConfig } from '../orchestration/personality-config-service.js';
 import {
   COGNITIVE_TEAM_COLLECTIONS,
   MODE_ASSIGNMENT_KIND,

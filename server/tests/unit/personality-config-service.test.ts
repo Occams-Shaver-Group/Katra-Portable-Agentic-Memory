@@ -26,7 +26,7 @@ import {
   AGENT_MESSAGE_WEIGHT,
   ALL_SOURCES,
   PROFILES,
-} from '../../src/services/integration/personality-profiles.js';
+} from '../../src/services/orchestration/personality-profiles.js';
 import {
   PersonalityAccessError,
   PersonalityWriteConflictError,
@@ -37,7 +37,7 @@ import {
   sanitizePersonalityPatch,
   snapshotPersonalityConfig,
   updatePersonalityConfig,
-} from '../../src/services/integration/personality-config-service.js';
+} from '../../src/services/orchestration/personality-config-service.js';
 import { FakeDb } from '../helpers/fake-mongo.js';
 import type { CallerIdentity } from '../../src/utils/caller-identity.js';
 

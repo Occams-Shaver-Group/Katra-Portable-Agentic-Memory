@@ -167,7 +167,7 @@ import {
   resolvePersonalityConfig,
   sanitizePersonalityPatch,
   updatePersonalityConfig,
-} from '../../src/services/integration/personality-config-service.js';
+} from '../../src/services/orchestration/personality-config-service.js';
 import { maxCyclesPerWindow } from '../../src/services/processing/imagination-cycle-config.js';
 import type { CallerIdentity } from '../../src/utils/caller-identity.js';
 

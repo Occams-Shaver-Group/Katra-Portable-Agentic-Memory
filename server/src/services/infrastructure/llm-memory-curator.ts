@@ -12,7 +12,7 @@ import { LLMService } from './llm-service.js';
 import { MemoryManager } from '../memory/memory-manager.js';
 import { queryOrchestrationService } from './query-orchestration-service.js';
 import { escape_regex } from '../../utils/regex-escape.js';
-import { CAPABILITY_CARD } from '../integration/capability-card.js';
+import { CAPABILITY_CARD } from '../../kernel/llm/capability-card.js';
 import { temporalResolver } from './temporal-resolver.js';
 import { get_database } from '../../database/connection.js';
 import { embeddingService } from './embedding-service.js';
@@ -329,7 +329,7 @@ Respond with a JSON array of memory type names, e.g., ["episodic", "semantic"]`;
       if (enhancedRecall) {
         assertVaultCollectionAllowed('agent_journal_auto', 'llm-memory-curator:retrieveRelevantMemories');
         try {
-          const { getProspectiveMemoryService } = await import('../integration/knowledge-graph-factory.js');
+          const { getProspectiveMemoryService } = await import('../memory/knowledge-graph-factory.js');
           const prospective = getProspectiveMemoryService();
           const journalEntries = await prospective.searchAutoJournal(userId, userInput, 5);
           journalResults = journalEntries.map(e => ({

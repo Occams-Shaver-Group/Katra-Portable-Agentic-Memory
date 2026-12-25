@@ -92,7 +92,7 @@ vi.mock('../../src/services/processing/sleep-consolidation-service.js', () => ({
   },
 }));
 
-vi.mock('../../src/services/integration/entity-resolver.js', () => ({
+vi.mock('../../src/services/memory/entity-resolver.js', () => ({
   entityResolver: { batchResolveEntities: async () => ({ resolved: 0 }) },
 }));
 

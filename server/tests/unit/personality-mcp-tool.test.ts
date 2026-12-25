@@ -35,7 +35,7 @@ import { FakeDb } from '../helpers/fake-mongo.js';
 import { handleGetMyPersonality } from '../../src/mcp-server.js';
 import { runWithCaller } from '../../src/utils/caller-identity.js';
 import type { CallerIdentity } from '../../src/utils/caller-identity.js';
-import { AGENT_MESSAGE_WEIGHT } from '../../src/services/integration/personality-profiles.js';
+import { AGENT_MESSAGE_WEIGHT } from '../../src/services/orchestration/personality-profiles.js';
 
 const FAKE_DB = new FakeDb();
 const settings = () => FAKE_DB.collection('system_settings');
