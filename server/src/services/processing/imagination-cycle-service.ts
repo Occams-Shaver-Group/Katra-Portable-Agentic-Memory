@@ -98,6 +98,7 @@ import {
   buildImaginationInputs,
   focusedImaginationEnabled,
   runImaginationEngine,
+  type ImaginationArgs,
   type ImaginationResult,
 } from './imagination-service.js';
 import {
@@ -295,6 +296,11 @@ export interface RunCycleArgs {
   actorId?: string;
   /** Who is running this: the promotion step needs a trusted caller. */
   caller?: CallerIdentity;
+  /** Explicit caller overrides forwarded to the engine (tool surface). */
+  seed?: string | number;
+  mode?: ImaginationArgs['mode'];
+  disposition?: ImaginationArgs['disposition'];
+  budget?: ImaginationArgs['budget'];
   /** Test seam: the current time, so a cycle never reads the clock twice. */
   now?: () => string;
 }
@@ -724,6 +730,10 @@ export async function runImaginationCycle(db: Db, args: RunCycleArgs): Promise<I
     force: args.force === true,
     actorId: nonEmpty(args.actorId) ?? userId,
     caller: args.caller ?? { user_id: userId, trusted: false },
+    seed: args.seed,
+    mode: args.mode,
+    disposition: args.disposition,
+    budget: args.budget,
     now: args.now ?? (() => new Date().toISOString()),
     concurrency,
   });
@@ -746,6 +756,10 @@ async function executeCycle(
     force: boolean;
     actorId: string;
     caller: CallerIdentity;
+    seed?: string | number;
+    mode?: ImaginationArgs['mode'];
+    disposition?: ImaginationArgs['disposition'];
+    budget?: ImaginationArgs['budget'];
     now: () => string;
     concurrency: CycleConcurrencyRecord;
   },
@@ -1132,9 +1146,13 @@ async function executeCycle(
       traceId: trace.trace_id,
       trigger,
       actorId,
-      // The run's PRNG seed is the cycle id: the cycle is the unit a replay
+      // The run's PRNG seed is the cycle id unless the caller passed an
+      // explicit override (tool surface): the cycle is the unit a replay
       // restarts, so the same cycle over the same mission is reproducible.
-      seed: cycleId,
+      seed: args.seed ?? cycleId,
+      mode: args.mode,
+      disposition: args.disposition,
+      budget: args.budget,
       priors,
     });
   } catch (error) {
