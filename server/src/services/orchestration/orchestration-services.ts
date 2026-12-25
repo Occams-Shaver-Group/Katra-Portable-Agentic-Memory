@@ -16,6 +16,7 @@
 
 import { get_database } from '../../database/connection.js';
 import { DecisionActionService } from '../processing/decision-action-service.js';
+import type { ConsolidationProfile } from '../infrastructure/consolidation-output-bus.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // 1. SALIENCE SERVICE
@@ -224,6 +225,7 @@ export interface EmotionalContext {
 
 export class EmotionalContextService {
   private static instance: EmotionalContextService;
+  private consolidationSubscribed = false;
 
   private constructor() {}
 
@@ -236,25 +238,30 @@ export class EmotionalContextService {
 
   /** Subscribe to ConsolidationOutputBus for profile-driven emotional updates. */
   async subscribeToConsolidationBus(): Promise<void> {
+    if (this.consolidationSubscribed) return;
+    this.consolidationSubscribed = true;
     try {
       const { consolidationOutputBus } = await import('../infrastructure/consolidation-output-bus.js');
-      consolidationOutputBus.onConsolidationComplete(async (profile: any) => {
+      consolidationOutputBus.onConsolidationComplete(async (profile: ConsolidationProfile) => {
         // Update emotional context for key entities from the consolidation profile
         const entities = [
-          ...(profile.expertise?.map((e: any) => e.domain) ?? []),
-          ...(profile.interests?.map((i: any) => i.area) ?? []),
-          ...(profile.entities?.slice(0, 5).map((e: any) => e.name) ?? []),
+          ...(profile.expertiseAreas?.map((e) => e.domain) ?? []),
+          ...(profile.interestAreas?.map((i) => i.topic) ?? []),
+          ...(profile.keyEntities?.slice(0, 5).map((e) => e.entityName) ?? []),
         ];
+        const formalityLevel = profile.communicationStyle?.formalityLevel ?? 0;
+        const emotion = formalityLevel > 0.7 ? 'engaged' : 'curious';
         for (const entity of entities) {
           if (entity) {
             await this.updateEmotionalResponse(entity, {
-              emotion: profile.communication_style?.formality > 0.7 ? 'engaged' : 'curious',
+              emotion,
               intensity: 0.3,
             });
           }
         }
       });
     } catch (err) {
+      this.consolidationSubscribed = false;
       console.error('[EmotionalContextService] bus subscription failed:', err);
     }
   }

@@ -15,7 +15,7 @@
  */
 
 import { get_database } from '../../database/connection.js';
-import { consolidationOutputBus } from '../infrastructure/consolidation-output-bus.js';
+import { consolidationOutputBus, type ConsolidationProfile } from '../infrastructure/consolidation-output-bus.js';
 import { llmService } from '../infrastructure/llm-service.js';
 import { ReflectionStore } from '../infrastructure/reflection-store.js';
 import { DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
@@ -389,6 +389,7 @@ export class SleepConsolidationService {
       // Weekly/monthly: use batched processing to stay within LLM context limits
       if (period === "weekly" || period === "monthly") {
         const batchedResult = await this.runBatchedConsolidation(period, userId);
+        await this.consolidateAffect(userId);
         return batchedResult;
       }
 
@@ -439,8 +440,24 @@ export class SleepConsolidationService {
       
       console.log(`✅ ${period} consolidation complete in ${Date.now() - startTime}ms`);
 
+      const memoryStats = {
+        totalEpisodicEvents: data.event_count,
+        totalSemanticFacts: 0,
+        totalKnowledgeNodes: 0,
+        averageSessionQuality: 0,
+        memoryRetentionRate: 0,
+        crossSessionConnections: 0,
+        totalEvents: data.event_count,
+        totalSessions: data.session_count,
+        totalFacts: 0,
+        totalNodes: 0,
+        avgConfidence: 0,
+        oldestMemory: new Date(),
+        newestMemory: new Date(),
+      };
+
       // Publish to ConsolidationOutputBus so drive/emotional/identity services react
-      consolidationOutputBus.publish({
+      const profile: ConsolidationProfile = {
         userId,
         profileCreated: new Date(),
         lastUpdated: new Date(),
@@ -454,22 +471,12 @@ export class SleepConsolidationService {
         keyEntities: selectedEntities.map(e => ({ entityId: '', entityName: e, entityType: 'concept', mentionCount: 0, relationship: 'interest' as const, lastInteraction: new Date(), contextSummary: '' })),
         activityPatterns: [],
         knowledgeEvolution: [],
-        memoryStats: { totalEvents: data.event_count, totalSessions: data.session_count, totalFacts: 0, totalNodes: 0, avgConfidence: 0, oldestMemory: new Date(), newestMemory: new Date() },
+        memoryStats,
         // Pass sleep-specific metadata through extension
         __sleep_consolidation: { period, narrative: llmOutput.narrative, emotionalArcs: llmOutput.emotional_arc },
-      } as any).catch(err => console.error('[SleepConsolidation] bus publish failed:', err));
-      // ── Affect: the night's half of the loop ──────────────────
-      // The design note's REM model: desensitise the day's extremes halfway back to the baseline and
-      // re-set the baseline to the day's median. Runs after the reflection, so the arc it describes is
-      // the state the day was actually lived in rather than the damped one.
-      try {
-        const affect = await import('./affect-engine.js');
-        const damped = await affect.affectEngine.consolidate(userId);
-        if (damped.damped) console.log(`🌊 Affect consolidated for ${userId} (REM damping applied)`);
-      } catch (affectError: any) {
-        console.warn('[SleepConsolidation] affect consolidate failed (reflection unaffected):',
-          affectError?.message);
-      }
+      };
+      consolidationOutputBus.publish(profile).catch(err => console.error('[SleepConsolidation] bus publish failed:', err));
+      await this.consolidateAffect(userId);
       return result;
 
     } catch (error: any) {
@@ -486,6 +493,21 @@ export class SleepConsolidationService {
       };
     } finally {
       this.processing = false;
+    }
+  }
+
+  // ── Affect: the night's half of the loop ──────────────────
+  // The design note's REM model: desensitise the day's extremes halfway back to the baseline and
+  // re-set the baseline to the day's median. Runs after the reflection, so the arc it describes is
+  // the state the day was actually lived in rather than the damped one.
+  private async consolidateAffect(userId: string): Promise<void> {
+    try {
+      const affect = await import('./affect-engine.js');
+      const damped = await affect.affectEngine.consolidate(userId);
+      if (damped.damped) console.log(`🌊 Affect consolidated for ${userId} (REM damping applied)`);
+    } catch (affectError: any) {
+      console.warn('[SleepConsolidation] affect consolidate failed (reflection unaffected):',
+        affectError?.message);
     }
   }
 
@@ -1085,7 +1107,24 @@ RULES:
 
     console.log(`✅ ${period} batched consolidation complete in ${Date.now() - startTime}ms (${batchResults.length} batches)`);
 
-    consolidationOutputBus.publish({
+    const reflectedEntities = [...new Set(batchResults.flatMap((b) => b.entities))];
+    const memoryStats = {
+      totalEpisodicEvents: totalEvents,
+      totalSemanticFacts: 0,
+      totalKnowledgeNodes: 0,
+      averageSessionQuality: 0,
+      memoryRetentionRate: 0,
+      crossSessionConnections: 0,
+      totalEvents,
+      totalSessions,
+      totalFacts: 0,
+      totalNodes: 0,
+      avgConfidence: 0,
+      oldestMemory: new Date(),
+      newestMemory: new Date(),
+    };
+
+    const profile: ConsolidationProfile = {
       userId,
       profileCreated: new Date(),
       lastUpdated: new Date(),
@@ -1096,12 +1135,13 @@ RULES:
       communicationStyle: { formalityLevel: 0, technicalDepth: 0, questionFrequency: 0, avgMessageLength: 0, preferredResponseLength: 'brief' as const, commonPhrases: [] },
       expertiseAreas: [],
       interestAreas: [],
-      keyEntities: [],
+      keyEntities: reflectedEntities.map(e => ({ entityId: '', entityName: e, entityType: 'concept', mentionCount: 0, relationship: 'interest' as const, lastInteraction: new Date(), contextSummary: '' })),
       activityPatterns: [],
       knowledgeEvolution: [],
-      memoryStats: { totalEvents, totalSessions, totalFacts: 0, totalNodes: 0, avgConfidence: 0, oldestMemory: new Date(), newestMemory: new Date() },
+      memoryStats,
       __sleep_consolidation: { period, narrative: synthesisOutput.narrative, emotionalArcs: synthesisOutput.emotional_arc },
-    } as any).catch(err => console.error('[SleepConsolidation] bus publish failed:', err));
+    };
+    consolidationOutputBus.publish(profile).catch(err => console.error('[SleepConsolidation] bus publish failed:', err));
 
     return result;
   }
