@@ -26,6 +26,7 @@ import type { Db } from 'mongodb';
 import { get_database } from '../../database/connection.js';
 import type { CallerIdentity } from '../../kernel/auth/caller-identity.js';
 import { COLLECTIONS } from '../mission-cognition/collections.js';
+import { adaptLegacyMission } from '../mission-cognition/adapter.js';
 import { cognitiveControlMode } from '../mission-cognition/index.js';
 import { killSwitchActive, schedulerMode } from '../mission-cognition/scheduler-mode.js';
 import {
@@ -133,7 +134,22 @@ export async function listMissions(caller: CallerIdentity): Promise<DashboardRes
   }
   const visible = await visibleMissionIds(d, caller);
   const rows = (await d.collection(COLLECTIONS.missionStates).find({}, { projection: { _id: 0 } }).toArray()) as unknown as MissionState[];
-  const missions = rows.filter(m => visible.has(m.mission_id)).map(missionJson).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+  const seen = new Set<string>();
+  const missions: Record<string, unknown>[] = [];
+  for (const m of rows) {
+    if (!visible.has(m.mission_id)) continue;
+    seen.add(m.mission_id);
+    missions.push(missionJson(m));
+  }
+  const legacyRows = (await d.collection('memory_missions').find({}).toArray()) as any[];
+  for (const m of legacyRows) {
+    const id = String(m._id ?? m.id ?? '');
+    if (id === '' || seen.has(id)) continue;
+    if (!(caller.trusted || m.user_id === caller.user_id || Boolean(m.shared_id))) continue;
+    seen.add(id);
+    missions.push(missionJson(adaptLegacyMission({ ...m, _id: id, id: String(m.id ?? id) } as any)));
+  }
+  missions.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
   return { status: 200, body: { plane, missions } };
 }
 

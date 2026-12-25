@@ -23,6 +23,7 @@ import { get_llm_config_from_db, llmService } from '../services/infrastructure/l
 import { embeddingService } from '../services/infrastructure/embedding-service.js';
 import { registerMissionCognitionIndexProvider } from '../services/mission-cognition/index-registration.js';
 import { registerKnowledgeGraphDataMigration } from '../services/memory/knowledge-graph-migration.js';
+import { registerLegacyMissionDataMigration } from '../services/mission-cognition/legacy-mission-migration.js';
 import { registerMemoryPorts } from './adapters/memory-ports.js';
 import { registerConsolidationConsumers } from './adapters/consolidation-consumers.js';
 
@@ -68,6 +69,7 @@ async function runBootstrap(options: BootstrapOptions): Promise<KernelBootstrapR
   // connect_to_mongodb runs runDatabaseMigrations, which invokes the data
   // migration runner once the database is up.
   registerKnowledgeGraphDataMigration();
+  registerLegacyMissionDataMigration();
 
   // 1. MongoDB connection (migrations run inside connect_to_mongodb).
   const maxRetries = Math.max(1, options.mongoRetries ?? 1);
