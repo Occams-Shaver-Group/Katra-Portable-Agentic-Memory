@@ -129,8 +129,9 @@ The current frontend is a full chat interface. Katra ships a lightweight admin d
 │                                                                          │
 │┌── Interaction services ────────────────────────────────────────────────┐│
 ││ services/infrastructure/ (embedding, LLM, consolidation bus)           ││
-││ services/orchestration/ · services/integration/                        ││
-││ services/code-graph/ · services/authority/ · services/vault/           ││
+││ services/orchestration/ · services/code-graph/ · services/authority/   ││
+││ services/integration/ (external connectors only: AGMT affect client,   ││
+││ connector registry) · services/vault/                                  ││
 │└────────────────────────────────────────────────────────────────────────┘│
 │                                                                          │
 │  ┌──────────┐  ┌───────────┐  ┌───────────┐                              │
@@ -162,6 +163,21 @@ Phase 4 is the cohesion phase: memory, cognition and automation are wired throug
 **Mission store and legacy adoption.** `mission_states` is the unified mission store; legacy `memory_missions` records are adopted on first cognitive-plane access (`adoptLegacyMissionForCaller` in `mission-cognition/adapter.ts`) and the adoption emits a `mission.adopted` event on the rail.
 
 **Kernel authority.** `kernel/authority` is the single policy owner on the TypeScript side (`services/authority/` re-exports it for compatibility): `resolveEffectiveClass` caps untrusted callers at class B for mission and work-item creation (`create_mission_v2`, `create_cognitive_work_item`), and `moreRestrictive` backs the idea-verification authority checks (`services/processing/idea-verification-service.ts`). The Python `scripts/python/authority_matrix.py` remains for the external agent-executor script.
+
+### Connectors and external sidecars (Phase 5)
+
+Phase 5 (integrations and connectors) leaves `services/integration/` holding **external connectors only**:
+
+- `agmt-affect-client.ts` — the opt-in AGMT affect lane over MCP (JSON-RPC against `AGMT_AFFECT_URL`); it is disabled unless `KATRA_AFFECT_ENABLED=1` (with `AGMT_AFFECT_LANE` left at its default `1`), and a lane failure never fails a memory write.
+- `connector-registry.ts` — lists the connectors (`listConnectors()`) and health-checks them (`checkConnectorHealth()`); importing it registers the AgentMail vault driver (`kernel/vault/drivers/agentmail.ts`) so the driver is present at boot.
+
+The internal modules that used to live there moved to their domain homes in F5.1 — `services/memory/entity-resolver.ts`, `services/memory/knowledge-graph-factory.ts`, `services/memory/compaction-queue-service.ts` and the `services/orchestration/personality-*.ts` family (config service, profiles, generated profiles, deprecation telemetry) — and the two kernel re-export shims (`capability-card.ts` → `kernel/llm/capability-card.ts`, `tenant-service.ts` → `kernel/tenant/tenant-service.ts`) were deleted. `routes/graph-routes.ts` reaches the knowledge-graph factory through the `services/orchestration/graph-routes-service.ts` facade because `routes -> memory` is a forbidden boundary edge (enforced by `npm run lint:boundaries`).
+
+**Connector health.** `checkConnectorHealth()` reports each connector as `healthy | disabled | unhealthy`. The `agmt-affect` connector is `disabled` when `KATRA_AFFECT_ENABLED` is off (no network call), and when enabled it probes `agmt_affect_stats` with the client timeout (`AGMT_AFFECT_TIMEOUT_MS`, default 800 ms); registered vault drivers such as `vault:agentmail` report `healthy`. `GET /health` carries a `connectors: { total, healthy, disabled, unhealthy }` summary (counts only, from `getConnectorHealthSummary()`) alongside the existing fields — the overall `status` still depends only on MongoDB/Redis (`ok` when both are healthy, `degraded` otherwise), so a disabled or unreachable connector never marks the server degraded.
+
+**Vault secret-service drivers.** The drivers live in `kernel/vault/drivers/` (registry in `kernel/vault/drivers/index.ts`; `listRegisteredDrivers()` lists the registered service names); `services/vault/*` are compatibility shims to `kernel/vault/*` (aside from the F8 migration scripts and the Instagram login helper that live there). The vault capability layer is the only way a secret is used: a secret is opened under the caller's RBAC scope through the approval-gated `vaultHttp` capability, and a driver receives only a `DriverContext` carrying that bound `vaultHttp`, never the secret itself.
+
+**`integrations/offline-reconnect/` is an EXTERNAL host-recovery sidecar.** It holds deterministic recovery skills (stdlib-only Python), a dispatcher loop and systemd watchdog units that run on the host to restore connectivity when the network drops; the `wifi-firmware-recovery` and `katra-wake-ritual` skill docs reference it. It is **not** part of Katra's skill system: Katra's real procedural skills are the `SKILL.md` files under `server/src/skills/` (procedural muscle memory, surfaced by the skill-engine MCP tools).
 
 ### Data Model
 
@@ -460,7 +476,9 @@ katra/
 │   │   ├── routes/           # Thin Hono adapters for REST API (/api/v1/…)
 │   │   ├── services/
 │   │   │   ├── memory/       # episodic, semantic, knowledge graph, working memory,
-│   │   │   │                 #   scope policy, consolidation-summary-writer, skill loader
+│   │   │   │                 #   scope policy, consolidation-summary-writer, skill loader,
+│   │   │   │                 #   entity-resolver, knowledge-graph-factory (F5.1 arrival),
+│   │   │   │                 #   compaction-queue-service (F5.1 arrival)
 │   │   │   ├── processing/   # background processor, autonomous executive,
 │   │   │   │                 #   sleep/focused consolidation, salience, imagination
 │   │   │   │                 #   orchestrator + engine, creative baton, goal manager…
@@ -470,8 +488,10 @@ katra/
 │   │   │   ├── infrastructure/  # embedding, LLM, consolidation output bus,
 │   │   │   │                 #   content hash, reflection store, semantic indexer
 │   │   │   ├── orchestration/   # route/tool/dashboard services, drive/salience/
-│   │   │   │                 #   identity-kernel services
-│   │   │   ├── integration/  # personality, pubsub, tenant, knowledge-graph factory
+│   │   │   │                 #   identity-kernel services, personality config/profiles/
+│   │   │   │                 #   telemetry, route-facing facades (graph-routes-service)
+│   │   │   ├── integration/  # external connectors only: agmt-affect-client.ts,
+│   │   │   │                 #   connector-registry.ts
 │   │   │   ├── code-graph/   # Katra Graph: scanner, extractor, sync
 │   │   │   ├── authority/    # compatibility shim → kernel/authority
 │   │   │   └── vault/        # vault service layer (shims → kernel/vault + F8 migrations)
@@ -507,10 +527,14 @@ katra/
 │       └── inter_agent_bridge.py
 │
 ├── integrations/
-│   └── kolega-code/          # Kolega Code / OpenCode bridge
-│       ├── ensure-bridge.sh
-│       ├── scripts/          # per-agent wake helpers (wake-<agent>.sh)
-│       └── kolega_katra_bridge/   # Python hook package
+│   ├── kolega-code/          # Kolega Code / OpenCode bridge
+│   │   ├── ensure-bridge.sh
+│   │   ├── scripts/          # per-agent wake helpers (wake-<agent>.sh)
+│   │   └── kolega_katra_bridge/   # Python hook package
+│   └── offline-reconnect/    # EXTERNAL host-recovery sidecar (not Katra's skill system)
+│       ├── skills/           # deterministic recovery skills (s01–s17, stdlib-only Python)
+│       ├── dispatcher/       # snapshot, verify, ollama client, dispatch loop
+│       └── watchdog/         # net-watchdog units + wake-check.sh
 │
 ├── watcher/                  # Passive session-log extractors (Katra)
 │   ├── katra_watcher.py
