@@ -12,11 +12,13 @@
 
 import { Db } from 'mongodb';
 import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
+import { resolveUserId } from '../../kernel/auth/caller-identity.js';
 import { buildScopeFilter } from './memory-scope-service.js';
 
-/** Resolve the scope user id defensively; undefined makes buildScopeFilter fall back to the default user. */
-function scopeUserId(userId: unknown): string | undefined {
-  return typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
+/** Resolve the scope user id, falling back to the caller identity so strict scope always gets an id. */
+function scopeUserId(userId: unknown): string {
+  const provided = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
+  return provided ?? resolveUserId();
 }
 
 /**
