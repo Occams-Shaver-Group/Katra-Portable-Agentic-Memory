@@ -19,7 +19,7 @@ import { embeddingService, MIN_CONTENT_LENGTH } from '../infrastructure/embeddin
 import { entityResolver } from '../integration/entity-resolver.js';
 import { stableContentHash } from '../infrastructure/content-hash-utils.js';
 import { DecisionActionService } from './decision-action-service.js';
-import { SalienceService } from './salience-service.js';
+import { scoreEventSalience, shouldUseFullExtraction } from './salience-service.js';
 import { assertVaultCollectionAllowed } from '../vault/denylist.js';
 import { capExtractionFanOut } from './extraction-fanout.js';
 import { nextCursor, planExtractionDelta } from './extraction-delta.js';
@@ -245,10 +245,23 @@ export class BackgroundProcessor {
 
             const emotionalTags = event.metadata?.emotional_tags || {};
 
-            // Attention gate: salience-based override for boring events
+            // Attention gate: score the event with salience and persist the
+            // trace-ready input for its identity before deciding full vs
+            // lightweight. A scoring failure falls back to full extraction.
             let useFullExtraction = true;
-            if (emotionalTags.arousal < 0.15 && !emotionalTags.caution) {
-              useFullExtraction = false;
+            try {
+              const { get_database } = await import('../../database/connection.js');
+              const db = get_database();
+              const salience = await scoreEventSalience(db, event);
+              useFullExtraction = shouldUseFullExtraction(salience.directive, emotionalTags);
+            } catch (salienceError) {
+              console.warn(
+                '⚠️ Salience gate failed — defaulting to full extraction:',
+                salienceError instanceof Error ? salienceError.message : salienceError,
+              );
+              useFullExtraction = true;
+            }
+            if (!useFullExtraction) {
               // Record demotion as RL decision
               try {
                 DecisionActionService.get_instance().recordOutcome(
@@ -668,27 +681,6 @@ export class BackgroundProcessor {
     } catch (rlErr: any) {
       // Non-critical — RL loop failure must not break processing
     }
-
-    // ── Salience Scoring ────────────────────────────────────────────────
-    // Compute attention salience so the attention gate can prioritize
-    // future retrieval. Fire-and-forget: never throw.
-    try {
-      const hoursSinceEvent = event.timestamp
-        ? (Date.now() - new Date(event.timestamp).getTime()) / (1000 * 60 * 60)
-        : 0;
-      const extractionYield = extractionResult.entities.length +
-        extractionResult.relationships.length +
-        extractionResult.semantic_facts.length;
-      SalienceService.get_instance().computeSalience({
-        hoursSinceEvent,
-        emotionalIntensity: event.metadata?.emotional_tags?.arousal ?? 0.5,
-        goalRelevance: 0,
-        novelty: extractionYield > 5 ? 0.8 : 0.4,
-        frequencyRarity: 0.5,
-        intensity: event.metadata?.emotional_tags?.valence ?? 0.5,
-        confidence: extractionResult.semantic_facts.length > 0 ? 0.8 : 0.3,
-      });
-    } catch { /* non-critical */ }
 
     // Update processing log to completed status — store summary only (not raw data)
     if (idempotencyKey) {
