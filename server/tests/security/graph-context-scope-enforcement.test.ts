@@ -1,11 +1,11 @@
 /**
  * Security tests: knowledge-graph context scope enforcement (F0.2 / K13)
  *
- * Every read of memory_nodes / memory_edges from the synthesis service must
- * carry the caller's memory scope filter. An untrusted caller cannot read
- * another identity's graph data by supplying user_id in the request, and the
- * synthesis methods themselves reject an unscoped read (empty / non-string
- * user ids fall back to the default user scope).
+ * Every read of knowledge_nodes / knowledge_relationships from the synthesis
+ * service must carry the caller's memory scope filter. An untrusted caller
+ * cannot read another identity's graph data by supplying user_id in the
+ * request, and the synthesis methods themselves reject an unscoped read
+ * (empty / non-string user ids fall back to the default user scope).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
@@ -15,7 +15,6 @@ const state = vi.hoisted(() => ({
   edgeRows: [] as any[],
   nodeFindFilters: [] as any[],
   edgeFindFilters: [] as any[],
-  edgeAggregateMatches: [] as any[],
 }));
 
 vi.mock('../../src/database/connection.js', () => {
@@ -34,7 +33,7 @@ vi.mock('../../src/database/connection.js', () => {
         if (name === 'system_settings') {
           return { findOne: async () => state.settingsDoc };
         }
-        if (name === 'memory_nodes') {
+        if (name === 'knowledge_nodes') {
           return {
             find: (filter: any) => {
               state.nodeFindFilters.push(filter);
@@ -42,14 +41,10 @@ vi.mock('../../src/database/connection.js', () => {
             },
           };
         }
-        if (name === 'memory_edges') {
+        if (name === 'knowledge_relationships') {
           return {
             find: (filter: any) => {
               state.edgeFindFilters.push(filter);
-              return cursor(state.edgeRows);
-            },
-            aggregate: (pipeline: any[]) => {
-              state.edgeAggregateMatches.push(pipeline?.[0]?.$match);
               return cursor(state.edgeRows);
             },
           };
@@ -89,7 +84,6 @@ app.route('/api/v1/memory/enhance', create_knowledge_graph_routes());
 function resetCaptures() {
   state.nodeFindFilters = [];
   state.edgeFindFilters = [];
-  state.edgeAggregateMatches = [];
 }
 
 describe('graph context — caller + scope enforcement', () => {
@@ -100,11 +94,17 @@ describe('graph context — caller + scope enforcement', () => {
 
     state.settingsDoc = null;
     state.nodeRows = [
-      { _id: 'node_react', label: 'React', type: 'framework' },
-      { _id: 'node_lib', label: 'Lib', type: 'concept' },
+      { id: 'node_react', name: 'React', type: 'framework', properties: { name: 'React' } },
+      { id: 'node_lib', name: 'Lib', type: 'concept', properties: { name: 'Lib' } },
     ];
     state.edgeRows = [
-      { source: 'node_react', target: 'node_lib', relationship: 'uses', weight: 0.9, confidence: 0.9 },
+      {
+        from_id: 'node_react',
+        to_id: 'node_lib',
+        relationship_type: 'uses',
+        strength: 0.9,
+        properties: { confidence: 0.9 },
+      },
     ];
     resetCaptures();
     invalidateScopeCache();
@@ -129,9 +129,9 @@ describe('graph context — caller + scope enforcement', () => {
     expect(body.data.has_context).toBe(true);
 
     expect(state.nodeFindFilters.length).toBeGreaterThanOrEqual(2); // fuzzy find + label lookup
-    expect(state.edgeAggregateMatches.length).toBeGreaterThan(0);
+    expect(state.edgeFindFilters.length).toBeGreaterThan(0);
 
-    for (const filter of [...state.nodeFindFilters, ...state.edgeAggregateMatches]) {
+    for (const filter of [...state.nodeFindFilters, ...state.edgeFindFilters]) {
       expect(filter.user_id).toBe('agent-a');
       expect(JSON.stringify(filter)).not.toContain('victim');
     }
@@ -157,15 +157,15 @@ describe('graph context — caller + scope enforcement', () => {
     }
   });
 
-  it('getGraphContextAsString scopes every memory_nodes / memory_edges read to the supplied userId', async () => {
+  it('getGraphContextAsString scopes every knowledge_nodes / knowledge_relationships read to the supplied userId', async () => {
     const svc = new MemorySynthesisService(get_database() as any);
     const context = await svc.getGraphContextAsString(['react'], 'agent-a');
 
     expect(context).toContain('React');
     expect(state.nodeFindFilters.length).toBeGreaterThanOrEqual(2);
-    expect(state.edgeAggregateMatches).toHaveLength(1);
+    expect(state.edgeFindFilters).toHaveLength(1);
 
-    for (const filter of [...state.nodeFindFilters, ...state.edgeAggregateMatches]) {
+    for (const filter of [...state.nodeFindFilters, ...state.edgeFindFilters]) {
       expect(filter).toBeDefined();
       expect(filter.user_id).toBe('agent-a');
       expect(JSON.stringify(filter)).not.toContain('victim');
@@ -189,7 +189,7 @@ describe('graph context — caller + scope enforcement', () => {
     const svc = new MemorySynthesisService(get_database() as any);
 
     await svc.getGraphContextAsString(['react'], '');
-    for (const filter of [...state.nodeFindFilters, ...state.edgeAggregateMatches]) {
+    for (const filter of [...state.nodeFindFilters, ...state.edgeFindFilters]) {
       expect(filter.user_id).toBe(DEFAULT_USER_ID);
     }
 
@@ -212,8 +212,8 @@ describe('graph context — caller + scope enforcement', () => {
     const svc = new MemorySynthesisService(get_database() as any);
     await svc.getGraphContextAsString(['react'], 'agent-a');
 
-    // Fuzzy node find and edge aggregate match both start with a keyword $or;
-    // the hybrid scope $or must be combined with $and, never overwrite it.
+    // Fuzzy node find and edge find both start with a keyword $or; the hybrid
+    // scope $or must be combined with $and, never overwrite it.
     const fuzzyFind = state.nodeFindFilters[0];
     expect(Array.isArray(fuzzyFind.$and)).toBe(true);
     expect(fuzzyFind.$and).toHaveLength(2);
@@ -221,7 +221,7 @@ describe('graph context — caller + scope enforcement', () => {
     expect(fuzzyJson).toContain('agent-a');
     expect(fuzzyJson).toContain('team-x');
 
-    const edgeMatch = state.edgeAggregateMatches[0];
+    const edgeMatch = state.edgeFindFilters[0];
     expect(Array.isArray(edgeMatch.$and)).toBe(true);
     expect(edgeMatch.$and).toHaveLength(2);
   });
@@ -241,7 +241,7 @@ describe('graph context — caller + scope enforcement', () => {
     expect(body.success).toBe(true);
 
     expect(state.nodeFindFilters.length).toBeGreaterThanOrEqual(2);
-    for (const filter of [...state.nodeFindFilters, ...state.edgeAggregateMatches]) {
+    for (const filter of [...state.nodeFindFilters, ...state.edgeFindFilters]) {
       expect(filter.user_id).toBe('victim');
     }
   });
