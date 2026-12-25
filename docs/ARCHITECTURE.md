@@ -110,13 +110,14 @@ The current frontend is a full chat interface. Katra ships a lightweight admin d
 │└────────────────────────────────────────────────────────────────────────┘│
 │                                                                          │
 │┌── Kernel (kernel/) ────────────────────────────────────────────────────┐│
-││ auth/identity · authority · config · scheduler · platform              ││
-││ storage · vault · llm · embedding · affect · tenant · observability    ││
+││ auth/identity · authority · config · scheduler (registry +             ││
+││ leader lease) · platform · storage · vault · llm · embedding ·         ││
+││ affect · tenant · observability                                        ││
 │└────────────────────────────────────────────────────────────────────────┘│
 │                                                                          │
 │┌── Memory Access (services/memory/) ────────────────────────────────────┐│
 ││ Episodic · Semantic · Knowledge Graph · Working Memory                 ││
-││ write-scope policy · consolidation summary writer                      ││
+││ strict scope policy · consolidation summary writer                     ││
 │└────────────────────────────────────────────────────────────────────────┘│
 │                                                                          │
 │┌── Cognition & Automation ──────────────────────────────────────────────┐│
@@ -124,7 +125,7 @@ The current frontend is a full chat interface. Katra ships a lightweight admin d
 ││ background processor · autonomous executive · sleep/focused            ││
 ││ consolidation · salience attention gate · imagination cycle            ││
 ││ orchestrator + engine · cognitive control plane · scheduler            ││
-││ pass · mission event rail + consumer                                   ││
+││ pass · mission event rail + consumer · memory-maintenance loop         ││
 │└────────────────────────────────────────────────────────────────────────┘│
 │                                                                          │
 │┌── Interaction services ────────────────────────────────────────────────┐│
@@ -201,6 +202,28 @@ Phase 6 adds a kernel data-migration framework, four backfill migrations and har
 - **Feature-gate matrix** — `tests/unit/feature-gate-matrix.test.ts` exercises every configuration gate's parse behaviour and off/on effect.
 
 Rollback and reconciliation runbook: docs/MIGRATIONS.md
+
+### Cutover & cleanup (Phase 7)
+
+Phase 7 flips the hardening built in Phases 4–6 to on-by-default and retires the
+last legacy write paths. F7.5 is documentation only — no source behaviour
+changes. Every cutover is a runtime switch with a per-switch rollback; the
+switch table lives in `docs/CONFIGURATION.md` and the operator rollback steps
+in `docs/MIGRATIONS.md`.
+
+**Strict scope ON.** `KATRA_STRICT_SCOPE` now defaults on (cutover): `buildScopeFilter` in `server/src/services/memory/memory-scope-service.ts` fails closed with `ScopeViolationError` when no caller identity is supplied — personal and hybrid scopes without a `user_id`, and shared scope without a configured `shared_id`. Strict mode is disabled only by `KATRA_STRICT_SCOPE` set to `0`, `false`, `off` or `no` (case-insensitive, trimmed), which restores the legacy `DEFAULT_USER_ID` fallback. Callers resolve the caller identity through `resolveUserId()` and pass it into the scope filter, so the gate is per-request rather than a global default.
+
+**Leader lease ON in the default boot.** `startRuntime()` (`server/src/composition/runtime.ts`) passes `leaderLease` to the kernel registry (`startRegisteredLoops({ leaderLease })`) using the default key `katra:scheduler:leader`; `KATRA_SCHEDULER_LEASE_KEY` overrides the key and `KATRA_SCHEDULER_LEASE_TTL_SECONDS` overrides the 600-second TTL (a non-positive or non-integer value falls back to 600). `KATRA_DISABLE_LEADER_LEASE=1|true` restores single-process loop start without a lease. The lease is fail-closed: when Redis is unavailable no loop starts. `GET /health` reports `scheduler: { loops, leader }`, where `loops` is the `getLoopStatus()` map and `leader` is the `LeaderLeaseStatus` shape (`configured`, `key`, `held`, `reason`).
+
+**Memory maintenance loop.** Decay maintenance is a registered kernel loop named `memory-maintenance` in the scheduler registry: its `start` and `stop` call `MemoryDecayService.startDecayMaintenance` / `stopDecayMaintenance`. It is disabled by `KATRA_DISABLE_DECAY_MAINTENANCE=1|true` (and by `KATRA_DISABLE_SCHEDULERS=1|true`, the global loop kill switch). `BackgroundProcessor` no longer starts or stops decay maintenance — the scheduler registry is the single loop owner — and it only runs when its replica holds the leader lease, so under the leader lease only the leader replica runs it.
+
+**Legacy graph writer retired.** `SemanticMemoryService` writes triplets to the unified `knowledge_nodes` / `knowledge_relationships` collections — the unified knowledge graph is the only graph write target. Nodes carry `id`, `name`, `node_type` and `properties`; edges carry `from_id`, `to_id`, `relationship_type`, `strength` and `properties.weight` / `properties.confidence` / `properties.source_episodic_ids`. `MemorySynthesisService` reads the unified graph and guards `knowledge_nodes` / `knowledge_relationships` with the vault denylist (`assertVaultCollectionAllowed`). Legacy `memory_nodes` / `memory_edges` are read-only historical data: existing documents are copied by the `knowledge-graph-backfill` data migration, and the dual-read adapter (`server/src/services/memory/knowledge-graph-dual-read.ts`) merges unmigrated legacy documents into `explore_graph` without ever writing to the legacy collections.
+
+**Cognitive gates.** `COGNITIVE_CONTROL_ENABLED` defaults to `write`. The scheduler-mode ladder stays evidence-gated: no automatic enable, and `allocate_gated` is recognised by the type but unimplemented and refused (fails closed to `off`). `KATRA_STRICT_SCOPE`, the leader lease, decay maintenance and retrieval ranking are now on by default, each with its own rollback switch.
+
+**Retrieval.** `vector_search` and `search_memories` share the same ranking pipeline: the `MIN_VECTOR_COSINE` floor, `bestCosine` / `blendedScore` ranking, the scope filter and near-duplicate collapse. The retrieval-parity and feature-gate matrix tests pin this equivalence and each configuration gate's parse behaviour.
+
+**Cleanup.** No hand-rolled JSON-RPC clients remain outside the canonical SDKs; no dead loops remain; the scheduler registry is the single loop owner. Rollback switches are documented in `docs/CONFIGURATION.md` and `docs/MIGRATIONS.md`.
 
 ### Data Model
 

@@ -124,6 +124,21 @@ Embeddings are **always local** — no configuration needed and no remote embedd
 
 The background processor runs on a fixed 30-second cycle (episodic → extraction → semantic → knowledge graph) and is started automatically unless disabled.
 
+### Cutover & rollback switches (Phase 7)
+
+Phase 7 cutovers are on by default and each one has a runtime rollback switch (no code change to revert). See `docs/MIGRATIONS.md` for the operator rollback steps.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `KATRA_STRICT_SCOPE` | **on** | Strict scope gate in `buildScopeFilter`: fails closed with `ScopeViolationError` when no caller identity is supplied. Set `0`/`false`/`off`/`no` to restore the legacy `DEFAULT_USER_ID` fallback. |
+| `KATRA_DISABLE_LEADER_LEASE` | unset (leader lease enabled) | Set `1`/`true` to restore single-process loop start without a leader lease. |
+| `KATRA_SCHEDULER_LEASE_KEY` | `katra:scheduler:leader` | Redis key for the scheduler leader lease. |
+| `KATRA_SCHEDULER_LEASE_TTL_SECONDS` | `600` | Leader lease TTL in seconds; must be a positive integer (invalid values fall back to `600`). |
+| `KATRA_DISABLE_DECAY_MAINTENANCE` | unset | Set `1`/`true` to disable the `memory-maintenance` scheduler loop. |
+| `KATRA_DECAY_MAINTENANCE_INTERVAL_MS` | `21600000` (6 hours; `DEFAULT_DECAY_MAINTENANCE_INTERVAL_MS`) | Maintenance cadence override for the `memory-maintenance` loop. |
+| `KATRA_DISABLE_SCHEDULERS` | unset | Set `1`/`true` to disable every scheduler loop. |
+| `KATRA_DISABLE_DATA_MIGRATIONS` | unset | Set `1`/`true` to skip registered data migrations at boot. |
+
 ### Multi-Tenancy (SaaS mode)
 
 | Variable | Default | Description |

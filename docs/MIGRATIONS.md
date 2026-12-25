@@ -210,3 +210,52 @@ The pre-existing failing test `tests/unit/imagination-baseline-fixture.test.ts`
 (1 test) is unrelated to migrations. Every other unit and security test must
 pass (`npx vitest run tests/unit/ tests/security/` should report only that one
 failed file / one failed test).
+
+## Phase 7 cutover & rollback switches
+
+The Phase 7 cutovers are runtime switches — there is no code change to revert.
+Each switch restores the pre-cutover behaviour:
+
+- `KATRA_STRICT_SCOPE=0` — restore the legacy `DEFAULT_USER_ID` scope fallback
+  in `buildScopeFilter`; strict mode is otherwise fail-closed with
+  `ScopeViolationError`.
+- `KATRA_DISABLE_LEADER_LEASE=1` — restore single-process scheduler start
+  without a leader lease (default boot holds the `katra:scheduler:leader`
+  lease; `KATRA_SCHEDULER_LEASE_KEY` and `KATRA_SCHEDULER_LEASE_TTL_SECONDS`
+  override the key and TTL).
+- `KATRA_DISABLE_DECAY_MAINTENANCE=1` — disable the `memory-maintenance`
+  scheduler loop (decay maintenance is otherwise run by the leader replica).
+- `KATRA_DISABLE_SCHEDULERS=1` — disable every scheduler loop.
+- `KATRA_DISABLE_DATA_MIGRATIONS=1` — skip registered data migrations at boot.
+
+The legacy graph writer is retired: `SemanticMemoryService` writes to the
+unified `knowledge_nodes` / `knowledge_relationships` collections, and legacy
+`memory_nodes` / `memory_edges` are read-only historical data. Existing legacy
+documents are copied by the `knowledge-graph-backfill` data migration (with the
+`knowledge-graph-dual-read.ts` adapter covering unmigrated reads for
+`explore_graph`); to undo that backfill, roll back with
+`reverseRegisteredDataMigration(db, 'knowledge-graph-backfill')` as in the
+rollback section above.
+
+After a Phase 7 cutover, run the Phase 7 hardening suites plus the Phase 6
+suites from `server/`:
+
+```bash
+npx vitest run tests/unit/strict-scope-gate.test.ts tests/unit/runtime-leader-lease.test.ts tests/unit/memory-maintenance-loop.test.ts tests/unit/legacy-graph-writer-retired.test.ts tests/unit/migration-build-index-ttl.test.ts tests/unit/data-migrations-framework.test.ts tests/unit/knowledge-graph-migration.test.ts tests/unit/legacy-mission-migration.test.ts tests/unit/scope-salience-migration.test.ts tests/security/auth-scope-tenant-integration.test.ts tests/unit/scheduler-leader-election.test.ts tests/unit/background-processor-lease-outage.test.ts tests/unit/retrieval-parity.test.ts tests/unit/feature-gate-matrix.test.ts
+```
+
+- `strict-scope-gate` — `KATRA_STRICT_SCOPE` default-on and the
+  `ScopeViolationError` fail-closed branches of `buildScopeFilter`.
+- `runtime-leader-lease` — `startRuntime()` passes `leaderLease` in the default
+  boot and `/health` reports `scheduler: { loops, leader }`.
+- `memory-maintenance-loop` — the `memory-maintenance` loop start/stop,
+  `KATRA_DISABLE_DECAY_MAINTENANCE`, and leader-only execution.
+- `legacy-graph-writer-retired` — the unified graph is the only graph write
+  target and `memory_nodes` / `memory_edges` are read-only historical data.
+- Phase 6 suites — `migration-build-index-ttl`, `data-migrations-framework`,
+  `knowledge-graph-migration`, `legacy-mission-migration`,
+  `scope-salience-migration`, `auth-scope-tenant-integration`,
+  `scheduler-leader-election`, `background-processor-lease-outage`,
+  `retrieval-parity`, `feature-gate-matrix`.
+
+Also run `npm run typecheck` and `npm run lint:boundaries` in `server/`.
