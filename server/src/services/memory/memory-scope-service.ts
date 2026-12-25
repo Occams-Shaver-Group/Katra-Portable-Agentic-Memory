@@ -28,6 +28,26 @@ export interface MemoryScopeConfig {
   hybrid_visible_user_ids: string[];
 }
 
+/** Thrown when strict scope is on and a scope filter cannot be built without an identity. */
+export class ScopeViolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ScopeViolationError';
+  }
+}
+
+/**
+ * Strict scope gate (F7.1): enabled by default. A deployment can opt out with
+ * KATRA_STRICT_SCOPE set to one of '0' | 'false' | 'off' | 'no'
+ * (case-insensitive, trimmed). Any other value stays strict (fail closed).
+ */
+export function strictScopeEnabled(): boolean {
+  const raw = process.env.KATRA_STRICT_SCOPE;
+  if (raw === undefined) return true;
+  const value = raw.trim().toLowerCase();
+  return !['0', 'false', 'off', 'no'].includes(value);
+}
+
 /** Cache for memory scope config keyed by tenant_id (short-lived to avoid hitting MongoDB on every search) */
 const scopeCache = new Map<string, { config: MemoryScopeConfig; expires: number }>();
 const SCOPE_CACHE_TTL_MS = 5000; // 5 second in-memory cache
@@ -79,33 +99,52 @@ export async function getMemoryScope(): Promise<MemoryScopeConfig> {
  */
 export async function buildScopeFilter(user_id?: string): Promise<Record<string, unknown>> {
   const scope = await getMemoryScope();
+  const uid = typeof user_id === 'string' && user_id.trim().length > 0 ? user_id.trim() : undefined;
+  const strict = strictScopeEnabled();
 
   switch (scope.mode) {
     case 'personal':
-      // Filter by user_id. When none is supplied, fall back to the system
-      // default user id rather than returning {} (which would leak every
-      // user's memories). This keeps store and search defaults aligned.
-      return { user_id: user_id || DEFAULT_USER_ID };
+      // Strict scope fails closed when no identity is supplied; legacy
+      // deployments with strict scope disabled still fall back to the
+      // system default user id rather than returning {} (which would leak
+      // every user's memories).
+      if (strict && !uid) {
+        throw new ScopeViolationError('strict scope: a caller user_id is required for personal scope');
+      }
+      return { user_id: uid || DEFAULT_USER_ID };
 
     case 'shared':
-      // Communal: filter by shared_id only. Fall back to default user
-      // scope if shared_id is not configured (prevents data leak).
-      return scope.shared_id ? { shared_id: scope.shared_id } : { user_id: DEFAULT_USER_ID };
+      // Communal: filter by shared_id only (no user id required, strict or not).
+      // Without a configured shared_id, strict scope fails closed; legacy
+      // deployments fall back to the default user scope.
+      if (scope.shared_id) return { shared_id: scope.shared_id };
+      if (strict) {
+        throw new ScopeViolationError('strict scope: shared scope has no configured shared_id');
+      }
+      return { user_id: uid || DEFAULT_USER_ID };
 
     case 'hybrid': {
       // Personal first, then shared, then other visible users
       const orConditions: Record<string, unknown>[] = [];
-      if (user_id) orConditions.push({ user_id });
+      if (uid) orConditions.push({ user_id: uid });
       if (scope.shared_id) orConditions.push({ shared_id: scope.shared_id });
       if (scope.hybrid_visible_user_ids.length > 0) {
         orConditions.push({ user_id: { $in: scope.hybrid_visible_user_ids } });
       }
-      // If no conditions, fall back to default user scope (never return all records)
-      return orConditions.length > 0 ? { $or: orConditions } : { user_id: user_id || DEFAULT_USER_ID };
+      if (orConditions.length > 0) return { $or: orConditions };
+      // No conditions: strict fails closed, legacy falls back to the default
+      // user scope (never return all records).
+      if (strict) {
+        throw new ScopeViolationError('strict scope: hybrid scope requires a caller user_id or a configured shared_id');
+      }
+      return { user_id: uid || DEFAULT_USER_ID };
     }
 
     default:
-      return { user_id: user_id || DEFAULT_USER_ID };
+      if (strict && !uid) {
+        throw new ScopeViolationError('strict scope: a caller user_id is required for personal scope');
+      }
+      return { user_id: uid || DEFAULT_USER_ID };
   }
 }
 

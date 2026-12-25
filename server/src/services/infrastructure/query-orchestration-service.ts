@@ -4,6 +4,7 @@ import { crossSessionIntegrator } from '../processing/cross-session-integrator.j
 import { semanticIndexer } from './semantic-indexer.js';
 import { entityResolver } from '../memory/entity-resolver.js';
 import { buildScopeFilter } from '../memory/memory-scope-service.js';
+import { resolveUserId } from '../../kernel/auth/caller-identity.js';
 
 export interface QueryPlan {
   id: string;
@@ -312,10 +313,12 @@ class QueryOrchestrationService {
     return uniqueTypes;
   }
 
-  private resolveContextUserId(context: Record<string, any>): string | undefined {
-    return typeof context.userId === 'string' && context.userId.trim().length > 0
-      ? context.userId.trim()
-      : undefined;
+  private resolveContextUserId(context: Record<string, any>): string {
+    const contextUserId =
+      typeof context.userId === 'string' && context.userId.trim().length > 0
+        ? context.userId.trim()
+        : undefined;
+    return contextUserId ?? resolveUserId();
   }
 
   private async buildEpisodicQuery(informationNeed: string, context: Record<string, any>): Promise<Record<string, any>> {
