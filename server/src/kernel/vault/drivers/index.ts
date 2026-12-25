@@ -46,3 +46,8 @@ export function registerDriver(driver: ServiceDriver): void {
 export function getDriver(service: string): ServiceDriver | undefined {
   return registeredDrivers.get(service);
 }
+
+/** The service names of every currently registered vault driver (sorted). */
+export function listRegisteredDrivers(): string[] {
+  return [...registeredDrivers.keys()].sort();
+}

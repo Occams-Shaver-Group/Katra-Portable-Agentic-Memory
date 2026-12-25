@@ -1,12 +1,15 @@
 /**
  * F5.1 — `services/integration` dissolved (K4).
  *
- * `services/integration/` was an inverted block: only `agmt-affect-client.ts`
- * is an external connector. This suite pins the dissolution:
+ * `services/integration/` was an inverted block: it now holds only the
+ * connector modules (`agmt-affect-client.ts` and the F5.2 `connector-registry.ts`)
+ * — no shims, no internal modules. This suite pins the dissolution:
  *
- *  - the directory holds ONLY `agmt-affect-client.ts`, and that connector has
- *    no imports into Katra's internal service blocks (it is fetch-based and
+ *  - the directory holds ONLY the connector modules, and `agmt-affect-client.ts`
+ *    has no imports into Katra's internal service blocks (it is fetch-based and
  *    dependency-free);
+ *  - `connector-registry.ts` imports only connector/kernel-driver modules and
+ *    never reaches into Katra's internal service blocks;
  *  - every internal module now lives at its domain home and still exports its
  *    public surface;
  *  - the two kernel re-export shims (`capability-card`, `tenant-service`) are
@@ -62,6 +65,7 @@ const NEW_HOMES = [
 function moduleSpecifiers(source: string): string[] {
   const specs = new Set<string>();
   const patterns = [
+    /\bimport\s+['"]([^'"]+)['"]/g,
     /\bimport\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g,
     /\bexport\s+(?:type\s+)?(?:\*(?:\s+as\s+\w+)?|\{[\s\S]*?\})\s+from\s+['"]([^'"]+)['"]/g,
     /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
@@ -74,9 +78,9 @@ function moduleSpecifiers(source: string): string[] {
 }
 
 describe('services/integration holds only the AGMT external connector', () => {
-  it('contains exactly agmt-affect-client.ts — no shims, no internal modules', () => {
+  it('contains exactly the connector modules — no shims, no internal modules', () => {
     const entries = readdirSync(INTEGRATION_DIR).sort();
-    expect(entries).toEqual(['agmt-affect-client.ts']);
+    expect(entries).toEqual(['agmt-affect-client.ts', 'connector-registry.ts']);
   });
 
   it('agmt-affect-client.ts imports nothing from the internal service blocks', () => {
@@ -99,6 +103,26 @@ describe('services/integration holds only the AGMT external connector', () => {
     expect(typeof agmtAffectClient.affectSearch).toBe('function');
     expect(typeof agmtAffectClient.agmtAffectConfig).toBe('function');
     expect(typeof agmtAffectClient.affectLaneStats).toBe('function');
+  });
+
+  it('connector-registry.ts stays connector-only — no internal service blocks', () => {
+    const source = readFileSync(join(INTEGRATION_DIR, 'connector-registry.ts'), 'utf8');
+    const specifiers = moduleSpecifiers(source);
+
+    expect(specifiers).toEqual([
+      '../../kernel/vault/drivers/agentmail.js',
+      '../../kernel/vault/drivers/index.js',
+      './agmt-affect-client.js',
+    ]);
+    for (const forbidden of [
+      'services/memory/',
+      'services/processing/',
+      'services/orchestration/',
+      'services/mission-cognition/',
+      'services/infrastructure/',
+    ]) {
+      expect(source).not.toContain(forbidden);
+    }
   });
 });
 

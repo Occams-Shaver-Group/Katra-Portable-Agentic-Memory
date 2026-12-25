@@ -13,6 +13,7 @@
 import { llmService } from '../infrastructure/llm-service.js';
 import { embeddingService } from '../infrastructure/embedding-service.js';
 import { MemoryIntegrityService } from '../infrastructure/memory-integrity.js';
+import { getConnectorHealthSummary } from '../integration/connector-registry.js';
 import {
   is_database_connected,
   is_redis_healthy,
@@ -46,6 +47,7 @@ export async function getHealthReport(): Promise<HealthRouteResult> {
       },
       version: '1.0.0',
       memory_integrity: integrityReport,
+      connectors: await getConnectorHealthSummary(),
     },
   };
 }
