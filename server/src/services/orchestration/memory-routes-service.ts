@@ -142,7 +142,7 @@ export async function getHealth(): Promise<MemoryRouteResult> {
  * Add item to working memory
  * POST /api/memory/working
  */
-export async function addWorkingMemory(body: any): Promise<MemoryRouteResult> {
+export async function addWorkingMemory(body: any, userId: string = DEFAULT_USER_ID): Promise<MemoryRouteResult> {
     try {
         const { session_id, content, content_type = 'general', priority = 'medium' } = body;
 
@@ -156,7 +156,7 @@ export async function addWorkingMemory(body: any): Promise<MemoryRouteResult> {
         const ttl_seconds = priority === 'high' ? 7200 : priority === 'medium' ? 3600 : 1800;
 
         const item_id = await working_memory_service.store(
-            DEFAULT_USER_ID,
+            userId,
             session_id,
             { content, content_type },
             { ttl_seconds }
@@ -182,11 +182,11 @@ export async function addWorkingMemory(body: any): Promise<MemoryRouteResult> {
  * Get working memory for session
  * GET /api/memory/working/:session_id
  */
-export async function getWorkingMemory(session_id: string, query: MemoryRouteQuery = {}): Promise<MemoryRouteResult> {
+export async function getWorkingMemory(session_id: string, query: MemoryRouteQuery = {}, userId: string = DEFAULT_USER_ID): Promise<MemoryRouteResult> {
     try {
         const limit = parseInt(query.limit || '20');
 
-        const items = await working_memory_service.get_session_memory(DEFAULT_USER_ID, session_id, limit);
+        const items = await working_memory_service.get_session_memory(userId, session_id, limit);
 
         return reply({
             success: true,
@@ -207,9 +207,9 @@ export async function getWorkingMemory(session_id: string, query: MemoryRouteQue
  * Clear working memory for session
  * DELETE /api/memory/working/:session_id
  */
-export async function clearWorkingMemory(session_id: string): Promise<MemoryRouteResult> {
+export async function clearWorkingMemory(session_id: string, userId: string = DEFAULT_USER_ID): Promise<MemoryRouteResult> {
     try {
-        const session_items = await working_memory_service.get_session_memory(DEFAULT_USER_ID, session_id, 1000);
+        const session_items = await working_memory_service.get_session_memory(userId, session_id, 1000);
         let cleared_count = 0;
         for (const item of session_items) {
             const deleted = await working_memory_service.delete(item.id);
@@ -237,7 +237,7 @@ export async function clearWorkingMemory(session_id: string): Promise<MemoryRout
  * Process interaction feedback for learning
  * POST /api/memory/feedback/interaction
  */
-export async function processInteractionFeedback(body: any): Promise<MemoryRouteResult> {
+export async function processInteractionFeedback(body: any, userId: string = DEFAULT_USER_ID): Promise<MemoryRouteResult> {
     try {
         const { user_input, agent_response, context_data, user_feedback } = body;
 
@@ -248,10 +248,12 @@ export async function processInteractionFeedback(body: any): Promise<MemoryRoute
             }, 400);
         }
 
+        const resolvedUser = context_data?.user_id || userId;
+
         // Create interaction outcome for learning system
         const interaction_outcome = {
             interaction_id: uuidv4(),
-            user_id: context_data?.user_id || 'unknown',
+            user_id: resolvedUser,
             session_id: context_data?.session_id || 'unknown',
             input_query: user_input,
             response_content: agent_response,
@@ -760,9 +762,9 @@ export async function summarizeTimeBlocks(body: any): Promise<MemoryRouteResult>
  * Query existing time-block summaries
  * GET /api/memory/time-block-summaries?user_id=...&from=2026-05-01&to=2026-06-01&block_type=week&limit=20
  */
-export async function getTimeBlockSummaries(query: MemoryRouteQuery = {}): Promise<MemoryRouteResult> {
+export async function getTimeBlockSummaries(query: MemoryRouteQuery = {}, userId: string = DEFAULT_USER_ID): Promise<MemoryRouteResult> {
     try {
-        const user_id = DEFAULT_USER_ID;
+        const user_id = userId;
         const from_str = query.from;
         const to_str = query.to;
         const block_type = query.block_type as 'day' | 'week' | 'month' | undefined;

@@ -10,7 +10,7 @@
  */
 
 import { Hono, type Context } from 'hono';
-import { getCaller } from '../utils/caller-identity.js';
+import { getCaller, resolveUserId } from '../utils/caller-identity.js';
 import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 import {
     addWorkingMemory,
@@ -90,7 +90,7 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to add item to working memory'
             }, 500);
         }
-        return send(c, await addWorkingMemory(parsed.body));
+        return send(c, await addWorkingMemory(parsed.body, resolveUserId(undefined)));
     });
 
     /**
@@ -99,7 +99,7 @@ export const create_memory_routes = (): Hono => {
      */
     router.get('/working/:session_id', async (c) => {
         const session_id = c.req.param('session_id');
-        return send(c, await getWorkingMemory(session_id, c.req.query()));
+        return send(c, await getWorkingMemory(session_id, c.req.query(), resolveUserId(undefined)));
     });
 
     /**
@@ -108,7 +108,7 @@ export const create_memory_routes = (): Hono => {
      */
     router.delete('/working/:session_id', async (c) => {
         const session_id = c.req.param('session_id');
-        return send(c, await clearWorkingMemory(session_id));
+        return send(c, await clearWorkingMemory(session_id, resolveUserId(undefined)));
     });
 
     // ====== LEARNING FEEDBACK ENDPOINTS ======
@@ -126,7 +126,13 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to process interaction feedback'
             }, 500);
         }
-        return send(c, await processInteractionFeedback(parsed.body));
+        return send(c, await processInteractionFeedback({
+            ...parsed.body,
+            context_data: {
+                ...(parsed.body?.context_data ?? {}),
+                user_id: resolveUserId(parsed.body?.context_data?.user_id ?? parsed.body?.user_id),
+            },
+        }));
     });
 
     /**
@@ -134,8 +140,7 @@ export const create_memory_routes = (): Hono => {
      * GET /api/memory/analytics/:user_id
      */
     router.get('/analytics/:user_id', async (c) => {
-        const user_id = c.req.param('user_id');
-        return send(c, await getLearningAnalytics(user_id, c.req.query()));
+        return send(c, await getLearningAnalytics(resolveUserId(c.req.param('user_id')), c.req.query()));
     });
 
     /**
@@ -151,7 +156,10 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to consolidate memories'
             }, 500);
         }
-        return send(c, await consolidateMemories(parsed.body));
+        return send(c, await consolidateMemories({
+            ...parsed.body,
+            user_id: resolveUserId(parsed.body?.user_id),
+        }));
     });
 
     // ====== DATABASE OPTIMIZATION ENDPOINTS ======
@@ -195,7 +203,10 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to search episodic events'
             }, 500);
         }
-        return send(c, await searchEpisodicEvents(parsed.body));
+        return send(c, await searchEpisodicEvents({
+            ...parsed.body,
+            user_id: resolveUserId(parsed.body?.user_id),
+        }));
     });
 
     /**
@@ -220,7 +231,10 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to synthesize memory context'
             }, 500);
         }
-        return send(c, await synthesizeMemoryContext(parsed.body));
+        return send(c, await synthesizeMemoryContext({
+            ...parsed.body,
+            user_id: resolveUserId(parsed.body?.user_id),
+        }));
     });
 
     // ====== TIME-BLOCK MEMORY SUMMARIZATION (Phase 4) ======
@@ -240,7 +254,10 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to summarize time blocks'
             }, 500);
         }
-        return send(c, await summarizeTimeBlocks(parsed.body));
+        return send(c, await summarizeTimeBlocks({
+            ...parsed.body,
+            user_id: resolveUserId(parsed.body?.user_id),
+        }));
     });
 
     /**
@@ -248,7 +265,7 @@ export const create_memory_routes = (): Hono => {
      * GET /api/memory/time-block-summaries?user_id=...&from=2026-05-01&to=2026-06-01&block_type=week&limit=20
      */
     router.get('/time-block-summaries', async (c) => {
-        return send(c, await getTimeBlockSummaries(c.req.query()));
+        return send(c, await getTimeBlockSummaries(c.req.query(), resolveUserId(c.req.query('user_id'))));
     });
 
     // ====== TEMPORAL PATTERN DETECTION (Phase 5) ======
@@ -268,7 +285,10 @@ export const create_memory_routes = (): Hono => {
                 error: 'Failed to detect temporal patterns'
             }, 500);
         }
-        return send(c, await detectTemporalPatterns(parsed.body));
+        return send(c, await detectTemporalPatterns({
+            ...parsed.body,
+            user_id: resolveUserId(parsed.body?.user_id),
+        }));
     });
 
     /**
