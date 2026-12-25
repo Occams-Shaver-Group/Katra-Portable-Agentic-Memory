@@ -32,21 +32,22 @@ import {
   PROFILE_NAMES,
   RECOMMENDED_BUDGETS,
   profile,
-} from '../../src/services/integration/personality-profiles.js';
-import * as generated from '../../src/services/integration/personality-profiles.generated.js';
+} from '../../src/services/orchestration/personality-profiles.js';
+import * as generated from '../../src/services/orchestration/personality-profiles.generated.js';
 
 const require = createRequire(import.meta.url);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const REGISTRY_PATH = path.join(REPO_ROOT, 'shared/personality/registry.json');
 const GENERATOR = path.join(REPO_ROOT, 'scripts/generate-personality-registry.mjs');
-const TS_ARTIFACT_REL = 'server/src/services/integration/personality-profiles.generated.ts';
+const TS_ARTIFACT_REL = 'server/src/services/orchestration/personality-profiles.generated.ts';
 const PY_ARTIFACT_REL = 'integrations/kolega-code/kolega_katra_bridge/personality_registry.generated.py';
 const ARTIFACT_RELS = [TS_ARTIFACT_REL, PY_ARTIFACT_REL];
 
 /** The commit the registry canonicalises; pre-change values are read from it. */
 const PRE_CHANGE_COMMIT = 'f8b745c';
-const PRE_CHANGE_FILE = 'server/src/services/integration/personality-profiles.ts';
+/** The moved module's current home (F5.1 moved it out of services/integration). */
+const PRE_CHANGE_FILE = 'server/src/services/orchestration/personality-profiles.ts';
 
 const EXPECTED_PROFILES = [
   'balanced',
@@ -141,6 +142,34 @@ function gitAvailable(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Read the pre-change module out of git. The module has since moved, so its
+ * path at PRE_CHANGE_COMMIT is resolved from the commit's tree by basename
+ * instead of assuming its current home existed back then.
+ */
+function readPreChangeModule(): { path: string; source: string } {
+  const tree = execFileSync('git', ['ls-tree', '-r', '--name-only', PRE_CHANGE_COMMIT], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const basename = path.basename(PRE_CHANGE_FILE);
+  const matches = tree
+    .split('\n')
+    .filter((candidate) => path.basename(candidate) === basename);
+  if (matches.length !== 1) {
+    throw new Error(
+      `expected exactly one ${basename} at ${PRE_CHANGE_COMMIT}, found ${matches.length}`,
+    );
+  }
+  const source = execFileSync('git', ['show', `${PRE_CHANGE_COMMIT}:${matches[0]}`], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return { path: matches[0], source };
 }
 
 let scratchDir: string;
@@ -343,27 +372,19 @@ describe(`anti-drift proof against ${PRE_CHANGE_COMMIT}`, () => {
   const available = gitAvailable();
 
   it.skipIf(!available)('reads the pre-change module out of git', () => {
-    const source = execFileSync('git', ['show', `${PRE_CHANGE_COMMIT}:${PRE_CHANGE_FILE}`], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const { source } = readPreChangeModule();
     expect(source).toContain('export const PROFILES');
   });
 
   it.skipIf(!available)('matches every profile field-for-field and source-for-source', () => {
     const esbuild = require('esbuild') as typeof import('esbuild');
-    const source = execFileSync('git', ['show', `${PRE_CHANGE_COMMIT}:${PRE_CHANGE_FILE}`], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const { path: preChangePath, source } = readPreChangeModule();
 
     const bundle = esbuild.buildSync({
       stdin: {
         contents: source,
         loader: 'ts',
-        resolveDir: path.join(REPO_ROOT, 'server/src/services/integration'),
+        resolveDir: path.join(REPO_ROOT, path.dirname(preChangePath)),
       },
       bundle: true,
       format: 'esm',

@@ -2,7 +2,7 @@ import { get_database } from '../../database/connection.js';
 import { ObjectId } from 'mongodb';
 import { crossSessionIntegrator } from '../processing/cross-session-integrator.js';
 import { semanticIndexer } from './semantic-indexer.js';
-import { entityResolver } from '../integration/entity-resolver.js';
+import { entityResolver } from '../memory/entity-resolver.js';
 import { buildScopeFilter } from '../memory/memory-scope-service.js';
 
 export interface QueryPlan {

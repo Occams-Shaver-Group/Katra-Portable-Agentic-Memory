@@ -61,7 +61,7 @@ import {
   effectivePersonalityConfig,
   snapshotPersonalityConfig,
   type ResolvedPersonality,
-} from '../integration/personality-config-service.js';
+} from '../orchestration/personality-config-service.js';
 import { SCHEMA_IDS, validateAgainst } from '../mission-cognition/schema-registry.js';
 import {
   COGNITIVE_TEAM_COLLECTIONS,

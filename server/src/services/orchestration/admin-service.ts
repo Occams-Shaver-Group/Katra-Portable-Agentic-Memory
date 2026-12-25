@@ -62,11 +62,11 @@ import { IndexManager } from '../../database/index-management.js';
 import { get_error_message, get_error_stack } from '../../utils/error-utils.js';
 import { getMemoryScope, invalidateScopeCache, DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
 import { get_llm_config_from_db, save_llm_config_to_db, type LLMConfig } from '../infrastructure/llm-service.js';
-import { entityResolver } from '../integration/entity-resolver.js';
+import { entityResolver } from '../memory/entity-resolver.js';
 import { getAgentIdentity, setAgentIdentity } from '../infrastructure/agent-identity.js';
 import { SleepConsolidationService } from '../processing/sleep-consolidation-service.js';
 import { escape_regex } from '../../utils/regex-escape.js';
-import { PROFILES, ALL_SOURCES, AGENT_MESSAGE_WEIGHT, RECOMMENDED_BUDGETS } from '../integration/personality-profiles.js';
+import { PROFILES, ALL_SOURCES, AGENT_MESSAGE_WEIGHT, RECOMMENDED_BUDGETS } from './personality-profiles.js';
 import {
   PersonalityAccessError,
   PersonalityWriteConflictError,
@@ -74,11 +74,11 @@ import {
   resolvePersonalityConfig,
   sanitizePersonalityPatch,
   updatePersonalityConfig,
-} from '../integration/personality-config-service.js';
+} from './personality-config-service.js';
 // ITER-11 (§6.2): the deprecation telemetry of the legacy global record. It is
 // written from the read/write paths below, never breaks them, and is surfaced
 // on the rollout view.
-import { notePersonalityDeprecation } from '../integration/personality-deprecation-telemetry.js';
+import { notePersonalityDeprecation } from './personality-deprecation-telemetry.js';
 import { embeddingService } from '../infrastructure/embedding-service.js';
 import type { CallerIdentity } from '../../kernel/auth/caller-identity.js';
 

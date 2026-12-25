@@ -7,7 +7,7 @@
  * floors, the agent-message invariant and the recommended token budgets. This
  * script renders that registry into the two artifacts the runtimes consume:
  *
- *   server/src/services/integration/personality-profiles.generated.ts
+ *   server/src/services/orchestration/personality-profiles.generated.ts
  *   integrations/kolega-code/kolega_katra_bridge/personality_registry.generated.py
  *
  * Usage (from the repository root):
@@ -30,7 +30,7 @@ const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
 
 const REGISTRY_REL = 'shared/personality/registry.json';
 const ARTIFACTS = [
-  { rel: 'server/src/services/integration/personality-profiles.generated.ts', render: renderTypeScript },
+  { rel: 'server/src/services/orchestration/personality-profiles.generated.ts', render: renderTypeScript },
   { rel: 'integrations/kolega-code/kolega_katra_bridge/personality_registry.generated.py', render: renderPython },
 ];
 

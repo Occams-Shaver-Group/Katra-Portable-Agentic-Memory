@@ -123,7 +123,7 @@ import {
   getCompactionQueueService,
   getMemorySynthesisService,
   getProspectiveMemoryService,
-} from './services/integration/knowledge-graph-factory.js';
+} from './services/memory/knowledge-graph-factory.js';
 import { embeddingService } from './services/infrastructure/embedding-service.js';
 import { buildScopeFilter, resolveSharedId } from './services/memory/memory-scope-service.js';
 import { resolveWriteScope } from './services/memory/write-scope-policy.js';
@@ -168,9 +168,9 @@ import {
   effectivePersonalityConfig,
   perIdentityPersonalityEnabled,
   resolvePersonalityConfig,
-} from './services/integration/personality-config-service.js';
+} from './services/orchestration/personality-config-service.js';
 // ITER-11 (§6.2): the deprecation telemetry of the legacy global record.
-import { notePersonalityDeprecation } from './services/integration/personality-deprecation-telemetry.js';
+import { notePersonalityDeprecation } from './services/orchestration/personality-deprecation-telemetry.js';
 
 const SCHEDULER_TOOL_NAMES = ['create_cognitive_work_item', 'get_cognitive_queue', 'explain_scheduler_decision'];
 const UNCERTAINTY_TOOL_NAMES = [

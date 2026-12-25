@@ -23,7 +23,7 @@ import {
   personalityConfigKey,
   resolvePersonalityConfig,
   updatePersonalityConfig,
-} from '../../src/services/integration/personality-config-service.js';
+} from '../../src/services/orchestration/personality-config-service.js';
 
 const SECURITY_FAKE_DB = new FakeDb();
 
@@ -641,10 +641,10 @@ describe('Security: imagination observability scoping (ITER-9)', () => {
       '../../src/services/processing/idea-verification-service.js'
     );
     const { proposeBoundedDelta } = await import(
-      '../../src/services/integration/personality-config-service.js'
+      '../../src/services/orchestration/personality-config-service.js'
     );
     const { notePersonalityDeprecation } = await import(
-      '../../src/services/integration/personality-deprecation-telemetry.js'
+      '../../src/services/orchestration/personality-deprecation-telemetry.js'
     );
 
     // A foreign caller is refused BY NAME on each write path…

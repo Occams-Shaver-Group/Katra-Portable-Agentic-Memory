@@ -6,7 +6,7 @@
  */
 
 import { get_database } from '../../database/connection.js';
-import { MemoryManager } from '../memory/memory-manager.js';
+import { MemoryManager } from './memory-manager.js';
 import type { KnowledgeNode, KnowledgeRelationship } from '../../types/memory.js';
 
 export interface EntityResolutionContext {

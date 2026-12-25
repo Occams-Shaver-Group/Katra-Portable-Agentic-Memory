@@ -33,7 +33,7 @@ import { createImaginationDashboardRoutes } from './routes/imagination-dashboard
 // MCP server
 import { startMcpServer } from './mcp-server.js';
 import { isMultiTenant } from './database/tenant-context.js';
-import { initTenantSystem } from './services/integration/tenant-service.js';
+import { initTenantSystem } from './kernel/tenant/tenant-service.js';
 import { createCallerAuthMiddleware } from './middleware/caller-auth.js';
 
 // Loop registration and the registry start/stop exports now live in the

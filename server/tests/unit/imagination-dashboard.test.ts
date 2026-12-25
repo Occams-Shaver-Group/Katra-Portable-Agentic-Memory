@@ -1315,7 +1315,7 @@ describe('rollout view and the runbook it points at', () => {
       readFileSync(new URL('../../src/services/processing/focused-consolidation-service.ts', import.meta.url), 'utf8'),
       readFileSync(new URL('../../src/services/processing/creative-baton-compiler.ts', import.meta.url), 'utf8'),
       readFileSync(new URL('../../src/services/processing/cognitive-mode-service.ts', import.meta.url), 'utf8'),
-      readFileSync(new URL('../../src/services/integration/personality-config-service.ts', import.meta.url), 'utf8'),
+      readFileSync(new URL('../../src/services/orchestration/personality-config-service.ts', import.meta.url), 'utf8'),
       readFileSync(new URL('../../src/services/mission-cognition/scheduler-mode.ts', import.meta.url), 'utf8'),
       readFileSync(new URL('../../src/services/mission-cognition/index.ts', import.meta.url), 'utf8'),
     ].join('\n');

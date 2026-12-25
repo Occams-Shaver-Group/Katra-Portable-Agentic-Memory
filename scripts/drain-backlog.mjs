@@ -30,7 +30,7 @@ import { extraction_service } from '/app/build/services/processing/extraction-se
 import { dispatch_service } from '/app/build/services/processing/dispatch-service.js';
 import { getEpisodicEventManager } from '/app/build/services/memory/episodic-event-manager.js';
 import { stableContentHash } from '/app/build/services/infrastructure/content-hash-utils.js';
-import { entityResolver } from '/app/build/services/integration/entity-resolver.js';
+import { entityResolver } from '/app/build/services/memory/entity-resolver.js';
 import { get_database, connect_to_mongodb } from '/app/build/database/connection.js';
 
 const CONCURRENCY = Math.max(1, parseInt(process.env.CONCURRENCY || '4', 10));
