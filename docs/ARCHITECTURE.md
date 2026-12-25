@@ -179,6 +179,29 @@ The internal modules that used to live there moved to their domain homes in F5.1
 
 **`integrations/offline-reconnect/` is an EXTERNAL host-recovery sidecar.** It holds deterministic recovery skills (stdlib-only Python), a dispatcher loop and systemd watchdog units that run on the host to restore connectivity when the network drops; the `wifi-firmware-recovery` and `katra-wake-ritual` skill docs reference it. It is **not** part of Katra's skill system: Katra's real procedural skills are the `SKILL.md` files under `server/src/skills/` (procedural muscle memory, surfaced by the skill-engine MCP tools).
 
+### Data migration & hardening (Phase 6)
+
+Phase 6 adds a kernel data-migration framework, four backfill migrations and hardening suites. F6.9 is documentation only — no source behaviour changes.
+
+**Kernel data-migration framework** (`server/src/kernel/bootstrap/data-migrations.ts`) — a registry and runner for *data* migrations (schema/index migrations stay in `kernel/bootstrap/migrations.ts`). Migrations register through `registerDataMigration` and are listed, in insertion order, by `listRegisteredDataMigrations` (re-registering an id replaces its definition in place). Each migration is applied at most once via its ledger row in the `data_migrations` collection (`_id` = migration id, `applied_at`, and the reconciliation `report`); every document a migration mutates is captured first in `migration_snapshots` so the original can be restored. `runRegisteredDataMigrations(db, { dryRun?, only?, now? })` runs the registered migrations and returns a per-migration reconciliation report of shape `{ scanned, migrated, skipped, conflicts, details? }`. The kill switch `KATRA_DISABLE_DATA_MIGRATIONS=1|true` makes the runner do nothing and leaves the ledger untouched. `reverseRegisteredDataMigration(db, id)` runs the migration's `reverse` hook, restores the snapshot originals, removes the ledger and snapshot rows, and leaves the migration re-applicable on the next boot. Boot order: `runDatabaseMigrations` runs the beliefs dedupe, index initialisation, scope defaults, the registered index providers (including mission-cognition) and then the registered data migrations; the four Phase 6 migrations are registered in `composition/bootstrap.ts` before `connect_to_mongodb()`.
+
+**Four Phase 6 migrations.**
+
+- `knowledge-graph-backfill` (`server/src/services/memory/knowledge-graph-migration.ts`) copies legacy `memory_nodes` → `knowledge_nodes` and `memory_edges` → `knowledge_relationships`, stamping provenance fields `legacy_source` (`memory_nodes`/`memory_edges`) and `legacy_id`. Existing native docs (id or `(from_id, to_id, relationship_type)` triple collisions) are conflicts and are never overwritten; a doc carrying this migration's own provenance is skipped; reverse deletes only provenance-tagged docs. Dual-read (`server/src/services/memory/knowledge-graph-dual-read.ts`) merges unmigrated legacy docs into `explore_graph`, with the unified doc winning on an id/triple collision.
+- `legacy-mission-backfill` (`server/src/services/mission-cognition/legacy-mission-migration.ts`) copies legacy `memory_missions` → `mission_states` via `adaptLegacyMission` and emits no `mission.adopted` events; an existing `mission_id` is skipped, never overwritten; reverse deletes the ledger's `details.inserted_ids`. Dashboard `listMissions` dual-reads visible legacy missions that are not yet adopted.
+- `scope-data-backfill` (`server/src/services/memory/scope-data-migration.ts`) normalises the `system_settings` `memory_scope` doc (`mode` in `personal`/`shared`/`hybrid`, else `personal`; `shared_id` defaults to `DEFAULT_SHARED_ID` for shared mode; `hybrid_visible_user_ids` a string array) and attributes docs missing `user_id` in the scope-carrying memory collections to `DEFAULT_USER_ID` (never sets `shared_id` on those docs). Every mutation is captured with `ctx.snapshot`, so rollback is snapshot-based and restores the originals.
+- `salience-input-backfill` (`server/src/services/processing/salience-data-migration.ts`) generates trace-ready `salience_inputs` rows (numbers only, per identity) for the newest `MAX_TRACE_READY_INPUTS` (100) `episodic_events` per identity using `ingestSalienceParams`, `SalienceService.computeStampedSalience` and `persistSalienceInput`; reverse deletes the ledger's `details.inserted_ids`.
+
+**Hardening suites.**
+
+- **Index/TTL build coverage** (`tests/unit/migration-build-index-ttl.test.ts`) — every `MEMORY_SYSTEM_INDEXES` index builds and validates; the mission-cognition TTL indexes `me_ttl` (`mission_events`) and `cb_ttl` (`cognitive_batons`) are on `_expires_at` with `expireAfterSeconds: 0`; and an end-to-end reversible migration cycle applies, reverses and re-applies all four migrations.
+- **Auth/scope/tenant integration** (`tests/security/auth-scope-tenant-integration.test.ts`) — real caller-auth plus Katra auth middleware across identities and multi-tenant databases; legacy memory-route endpoints are pinned with `resolveUserId()`.
+- **Scheduler leader election** — `kernel/scheduler/registry.ts` gained opt-in `startRegisteredLoops({ leaderLease })` and `getLeaderLeaseStatus()`, fail-closed when Redis is unavailable, with the default boot unchanged until Phase 7; covered by `tests/unit/scheduler-leader-election.test.ts` and `tests/unit/background-processor-lease-outage.test.ts`.
+- **Retrieval parity** — `vector_search` applies `MIN_VECTOR_COSINE` like `search_memories`; covered by `tests/unit/retrieval-parity.test.ts`.
+- **Feature-gate matrix** — `tests/unit/feature-gate-matrix.test.ts` exercises every configuration gate's parse behaviour and off/on effect.
+
+Rollback and reconciliation runbook: docs/MIGRATIONS.md
+
 ### Data Model
 
 The core data model is unchanged from the proven cognitive-memory-chat implementation:
@@ -470,7 +493,8 @@ katra/
 │   │   ├── kernel/           # Dependency-free foundation: auth/, authority/,
 │   │   │                     #   config/, scheduler/, platform/, storage/, vault/,
 │   │   │                     #   llm/, embedding/, affect/, tenant/, observability/,
-│   │   │                     #   bootstrap/
+│   │   │                     #   bootstrap/ (migrations.ts, data-migrations.ts,
+│   │   │                     #   index-bootstrap.ts, index-management.ts)
 │   │   ├── database/         # MongoDB + Redis connections, migrations, tenant context
 │   │   ├── middleware/       # caller-auth.ts, katra-auth.ts, rate-limit.ts
 │   │   ├── routes/           # Thin Hono adapters for REST API (/api/v1/…)
