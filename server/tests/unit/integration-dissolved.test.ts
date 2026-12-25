@@ -2,13 +2,14 @@
  * F5.1 — `services/integration` dissolved (K4).
  *
  * `services/integration/` was an inverted block: it now holds only the
- * connector modules (`agmt-affect-client.ts` and the F5.2 `connector-registry.ts`)
- * — no shims, no internal modules. This suite pins the dissolution:
+ * connector modules (`agmt-affect-client.ts`, the F5.2 `connector-registry.ts`
+ * and the F5.4 `vault/` capability + drivers) — no shims, no internal
+ * modules. This suite pins the dissolution:
  *
  *  - the directory holds ONLY the connector modules, and `agmt-affect-client.ts`
  *    has no imports into Katra's internal service blocks (it is fetch-based and
  *    dependency-free);
- *  - `connector-registry.ts` imports only connector/kernel-driver modules and
+ *  - `connector-registry.ts` imports only connector/vault-driver modules and
  *    never reaches into Katra's internal service blocks;
  *  - every internal module now lives at its domain home and still exports its
  *    public surface;
@@ -49,6 +50,9 @@ const OLD_PATHS = [
   src('services', 'integration', 'capability-card.ts'),
   src('services', 'integration', 'tenant-service.ts'),
   src('services', 'processing', 'compaction-queue-service.ts'),
+  src('kernel', 'vault', 'capability.ts'),
+  src('kernel', 'vault', 'drivers', 'index.ts'),
+  src('kernel', 'vault', 'drivers', 'agentmail.ts'),
 ];
 
 const NEW_HOMES = [
@@ -59,6 +63,9 @@ const NEW_HOMES = [
   src('services', 'orchestration', 'personality-deprecation-telemetry.ts'),
   src('services', 'orchestration', 'personality-profiles.ts'),
   src('services', 'orchestration', 'personality-profiles.generated.ts'),
+  src('services', 'integration', 'vault', 'capability.ts'),
+  src('services', 'integration', 'vault', 'drivers', 'index.ts'),
+  src('services', 'integration', 'vault', 'drivers', 'agentmail.ts'),
 ];
 
 /** Extract every module specifier the file imports or re-exports. */
@@ -80,7 +87,7 @@ function moduleSpecifiers(source: string): string[] {
 describe('services/integration holds only the AGMT external connector', () => {
   it('contains exactly the connector modules — no shims, no internal modules', () => {
     const entries = readdirSync(INTEGRATION_DIR).sort();
-    expect(entries).toEqual(['agmt-affect-client.ts', 'connector-registry.ts']);
+    expect(entries).toEqual(['agmt-affect-client.ts', 'connector-registry.ts', 'vault']);
   });
 
   it('agmt-affect-client.ts imports nothing from the internal service blocks', () => {
@@ -110,9 +117,9 @@ describe('services/integration holds only the AGMT external connector', () => {
     const specifiers = moduleSpecifiers(source);
 
     expect(specifiers).toEqual([
-      '../../kernel/vault/drivers/agentmail.js',
-      '../../kernel/vault/drivers/index.js',
       './agmt-affect-client.js',
+      './vault/drivers/agentmail.js',
+      './vault/drivers/index.js',
     ]);
     for (const forbidden of [
       'services/memory/',
@@ -130,6 +137,23 @@ describe('moved modules live at their domain homes with the same public surface'
   it('every new home exists and every old path (and both shims) is gone', () => {
     for (const path of NEW_HOMES) expect(existsSync(path), path).toBe(true);
     for (const path of OLD_PATHS) expect(existsSync(path), path).toBe(false);
+  });
+
+  it('the vault capability and drivers live under services/integration/vault, not kernel/vault (F5.4)', () => {
+    for (const path of [
+      src('services', 'integration', 'vault', 'capability.ts'),
+      src('services', 'integration', 'vault', 'drivers', 'index.ts'),
+      src('services', 'integration', 'vault', 'drivers', 'agentmail.ts'),
+    ]) {
+      expect(existsSync(path), path).toBe(true);
+    }
+    for (const path of [
+      src('kernel', 'vault', 'capability.ts'),
+      src('kernel', 'vault', 'drivers', 'index.ts'),
+      src('kernel', 'vault', 'drivers', 'agentmail.ts'),
+    ]) {
+      expect(existsSync(path), path).toBe(false);
+    }
   });
 
   it('entity-resolver exports the singleton resolver at services/memory', () => {

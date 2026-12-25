@@ -3,10 +3,12 @@
  *
  * Verifies the legacy import paths for the LLM, embedding, S3 and vault core
  * modules are thin re-export shims over the dependency-free kernel modules
- * (single module instance, identical exports), and spot-checks the behaviour
- * through the kernel facade.
+ * (single module instance, identical exports) — and, since F5.4, the vault
+ * capability/drivers shims re-export the Integrations-owned modules — and
+ * spot-checks the behaviour through the kernel facade.
  */
 import { describe, it, expect } from 'vitest';
+import { existsSync } from 'node:fs';
 
 import * as legacyLlmService from '../../src/services/infrastructure/llm-service.js';
 import * as kernelLlmService from '../../src/kernel/llm/llm-service.js';
@@ -27,15 +29,15 @@ import * as kernelVaultCrypto from '../../src/kernel/vault/crypto.js';
 import * as legacyVaultAuth from '../../src/services/vault/auth.js';
 import * as kernelVaultAuth from '../../src/kernel/vault/auth.js';
 import * as legacyVaultCapability from '../../src/services/vault/capability.js';
-import * as kernelVaultCapability from '../../src/kernel/vault/capability.js';
+import * as integrationVaultCapability from '../../src/services/integration/vault/capability.js';
 import * as legacyVaultDenylist from '../../src/services/vault/denylist.js';
 import * as kernelVaultDenylist from '../../src/kernel/vault/denylist.js';
 import * as legacyVaultTotp from '../../src/services/vault/totp.js';
 import * as kernelVaultTotp from '../../src/kernel/vault/totp.js';
 import * as legacyVaultDrivers from '../../src/services/vault/drivers/index.js';
-import * as kernelVaultDrivers from '../../src/kernel/vault/drivers/index.js';
+import * as integrationVaultDrivers from '../../src/services/integration/vault/drivers/index.js';
 import * as legacyAgentmailDriver from '../../src/services/vault/drivers/agentmail.js';
-import * as kernelAgentmailDriver from '../../src/kernel/vault/drivers/agentmail.js';
+import * as integrationAgentmailDriver from '../../src/services/integration/vault/drivers/agentmail.js';
 
 import { DEFAULT_SHARED_ID as kernelSharedId } from '../../src/kernel/config/defaults.js';
 import { DEFAULT_SHARED_ID as writeScopeSharedId } from '../../src/services/memory/write-scope-policy.js';
@@ -94,21 +96,41 @@ describe('kernel adapter shims — identity', () => {
     expectSameRuntimeExports(legacyVaultStore, kernelVaultStore);
     expectSameRuntimeExports(legacyVaultCrypto, kernelVaultCrypto);
     expectSameRuntimeExports(legacyVaultAuth, kernelVaultAuth);
-    expectSameRuntimeExports(legacyVaultCapability, kernelVaultCapability);
     expectSameRuntimeExports(legacyVaultDenylist, kernelVaultDenylist);
     expectSameRuntimeExports(legacyVaultTotp, kernelVaultTotp);
-    expectSameRuntimeExports(legacyVaultDrivers, kernelVaultDrivers);
-    expectSameRuntimeExports(legacyAgentmailDriver, kernelAgentmailDriver);
   });
 
-  it('vault registry is a single instance shared across old and kernel paths', () => {
+  it('vault capability and driver shims re-export the Integrations module instances (F5.4)', () => {
+    expectSameRuntimeExports(legacyVaultCapability, integrationVaultCapability);
+    expectSameRuntimeExports(legacyVaultDrivers, integrationVaultDrivers);
+    expectSameRuntimeExports(legacyAgentmailDriver, integrationAgentmailDriver);
+  });
+
+  it('the vault capability and drivers no longer live in the kernel (F5.4)', () => {
+    for (const path of [
+      '../../src/kernel/vault/capability.ts',
+      '../../src/kernel/vault/drivers/index.ts',
+      '../../src/kernel/vault/drivers/agentmail.ts',
+    ]) {
+      expect(existsSync(new URL(path, import.meta.url)), path).toBe(false);
+    }
+    for (const path of [
+      '../../src/services/integration/vault/capability.ts',
+      '../../src/services/integration/vault/drivers/index.ts',
+      '../../src/services/integration/vault/drivers/agentmail.ts',
+    ]) {
+      expect(existsSync(new URL(path, import.meta.url)), path).toBe(true);
+    }
+  });
+
+  it('vault registry is a single instance shared across old and integration paths', () => {
     const driver = {
       service: 'kernel-adapters-test',
       ops: { ping: async () => 'pong' },
     };
     legacyVaultDrivers.registerDriver(driver);
-    expect(kernelVaultDrivers.getDriver('kernel-adapters-test')).toBe(driver);
-    kernelVaultDrivers.registerDriver({ ...driver, service: 'kernel-adapters-test-2' });
+    expect(integrationVaultDrivers.getDriver('kernel-adapters-test')).toBe(driver);
+    integrationVaultDrivers.registerDriver({ ...driver, service: 'kernel-adapters-test-2' });
     expect(legacyVaultDrivers.getDriver('kernel-adapters-test-2')?.service).toBe(
       'kernel-adapters-test-2',
     );

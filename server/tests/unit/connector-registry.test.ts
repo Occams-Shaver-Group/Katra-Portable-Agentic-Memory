@@ -15,7 +15,7 @@ import {
   checkConnectorHealth,
   getConnectorHealthSummary,
 } from '../../src/services/integration/connector-registry.js';
-import { getDriver } from '../../src/kernel/vault/drivers/index.js';
+import { getDriver } from '../../src/services/integration/vault/drivers/index.js';
 
 const ENV_KEYS = [
   'KATRA_AFFECT_ENABLED',

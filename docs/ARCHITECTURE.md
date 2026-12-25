@@ -131,7 +131,7 @@ The current frontend is a full chat interface. Katra ships a lightweight admin d
 ││ services/infrastructure/ (embedding, LLM, consolidation bus)           ││
 ││ services/orchestration/ · services/code-graph/ · services/authority/   ││
 ││ services/integration/ (external connectors only: AGMT affect client,   ││
-││ connector registry) · services/vault/                                  ││
+││ connector registry, vault capability + drivers) · services/vault/      ││
 │└────────────────────────────────────────────────────────────────────────┘│
 │                                                                          │
 │  ┌──────────┐  ┌───────────┐  ┌───────────┐                              │
@@ -169,13 +169,13 @@ Phase 4 is the cohesion phase: memory, cognition and automation are wired throug
 Phase 5 (integrations and connectors) leaves `services/integration/` holding **external connectors only**:
 
 - `agmt-affect-client.ts` — the opt-in AGMT affect lane over MCP (JSON-RPC against `AGMT_AFFECT_URL`); it is disabled unless `KATRA_AFFECT_ENABLED=1` (with `AGMT_AFFECT_LANE` left at its default `1`), and a lane failure never fails a memory write.
-- `connector-registry.ts` — lists the connectors (`listConnectors()`) and health-checks them (`checkConnectorHealth()`); importing it registers the AgentMail vault driver (`kernel/vault/drivers/agentmail.ts`) so the driver is present at boot.
+- `connector-registry.ts` — lists the connectors (`listConnectors()`) and health-checks them (`checkConnectorHealth()`); importing it registers the AgentMail vault driver (`services/integration/vault/drivers/agentmail.ts`) so the driver is present at boot.
 
 The internal modules that used to live there moved to their domain homes in F5.1 — `services/memory/entity-resolver.ts`, `services/memory/knowledge-graph-factory.ts`, `services/memory/compaction-queue-service.ts` and the `services/orchestration/personality-*.ts` family (config service, profiles, generated profiles, deprecation telemetry) — and the two kernel re-export shims (`capability-card.ts` → `kernel/llm/capability-card.ts`, `tenant-service.ts` → `kernel/tenant/tenant-service.ts`) were deleted. `routes/graph-routes.ts` reaches the knowledge-graph factory through the `services/orchestration/graph-routes-service.ts` facade because `routes -> memory` is a forbidden boundary edge (enforced by `npm run lint:boundaries`).
 
 **Connector health.** `checkConnectorHealth()` reports each connector as `healthy | disabled | unhealthy`. The `agmt-affect` connector is `disabled` when `KATRA_AFFECT_ENABLED` is off (no network call), and when enabled it probes `agmt_affect_stats` with the client timeout (`AGMT_AFFECT_TIMEOUT_MS`, default 800 ms); registered vault drivers such as `vault:agentmail` report `healthy`. `GET /health` carries a `connectors: { total, healthy, disabled, unhealthy }` summary (counts only, from `getConnectorHealthSummary()`) alongside the existing fields — the overall `status` still depends only on MongoDB/Redis (`ok` when both are healthy, `degraded` otherwise), so a disabled or unreachable connector never marks the server degraded.
 
-**Vault secret-service drivers.** The drivers live in `kernel/vault/drivers/` (registry in `kernel/vault/drivers/index.ts`; `listRegisteredDrivers()` lists the registered service names); `services/vault/*` are compatibility shims to `kernel/vault/*` (aside from the F8 migration scripts and the Instagram login helper that live there). The vault capability layer is the only way a secret is used: a secret is opened under the caller's RBAC scope through the approval-gated `vaultHttp` capability, and a driver receives only a `DriverContext` carrying that bound `vaultHttp`, never the secret itself.
+**Vault capability and secret-service drivers.** The vault capability layer (`services/integration/vault/capability.ts`) and the drivers (`services/integration/vault/drivers/`, registry in `services/integration/vault/drivers/index.ts`; `listRegisteredDrivers()` lists the registered service names) are Integrations-owned external-connector code (F5.4). `kernel/vault/` keeps only the dependency-free vault primitives (`store.ts`, `crypto.ts`, `denylist.ts`, `auth.ts`, `totp.ts`); `services/vault/*` are compatibility shims to the Integrations capability/drivers and the kernel primitives (aside from the F8 migration scripts and the Instagram login helper that live there). The vault capability layer is the only way a secret is used: a secret is opened under the caller's RBAC scope through the approval-gated `vaultHttp` capability, and a driver receives only a `DriverContext` carrying that bound `vaultHttp`, never the secret itself.
 
 **`integrations/offline-reconnect/` is an EXTERNAL host-recovery sidecar.** It holds deterministic recovery skills (stdlib-only Python), a dispatcher loop and systemd watchdog units that run on the host to restore connectivity when the network drops; the `wifi-firmware-recovery` and `katra-wake-ritual` skill docs reference it. It is **not** part of Katra's skill system: Katra's real procedural skills are the `SKILL.md` files under `server/src/skills/` (procedural muscle memory, surfaced by the skill-engine MCP tools).
 
@@ -491,10 +491,10 @@ katra/
 │   │   │   │                 #   identity-kernel services, personality config/profiles/
 │   │   │   │                 #   telemetry, route-facing facades (graph-routes-service)
 │   │   │   ├── integration/  # external connectors only: agmt-affect-client.ts,
-│   │   │   │                 #   connector-registry.ts
+│   │   │   │                 #   connector-registry.ts, vault/ (capability + drivers)
 │   │   │   ├── code-graph/   # Katra Graph: scanner, extractor, sync
 │   │   │   ├── authority/    # compatibility shim → kernel/authority
-│   │   │   └── vault/        # vault service layer (shims → kernel/vault + F8 migrations)
+│   │   │   └── vault/        # compatibility shims → kernel/vault primitives + integration/vault capability/drivers (F8 migrations live here)
 │   │   ├── skills/           # Katra skills (procedural muscle memory)
 │   │   ├── types/
 │   │   └── utils/            # api-key-manager.ts, caller-identity.ts

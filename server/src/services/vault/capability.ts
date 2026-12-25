@@ -1,8 +1,10 @@
 /**
  * Katra Vault capability layer — compatibility shim.
  *
- * The implementation lives in the dependency-free kernel at
- * `src/kernel/vault/capability.ts`. Re-exported here so existing imports keep working and
+ * The implementation lives in the Integrations-owned vault capability layer at
+ * `src/services/integration/vault/capability.ts` (F5.4 — the capability layer
+ * moved out of the kernel; the dependency-free vault primitives stay in
+ * `src/kernel/vault/`). Re-exported here so existing imports keep working and
  * share a single module instance.
  */
 
@@ -13,4 +15,4 @@ import { set_database_provider } from '../../kernel/auth/db-provider.js';
 // that mock `database/connection.js` keep intercepting database reads/writes.
 set_database_provider(get_database);
 
-export * from '../../kernel/vault/capability.js';
+export * from '../integration/vault/capability.js';
