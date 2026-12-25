@@ -24,6 +24,7 @@ import { assertVaultCollectionAllowed } from '../vault/denylist.js';
 import { capExtractionFanOut } from './extraction-fanout.js';
 import { nextCursor, planExtractionDelta } from './extraction-delta.js';
 import { sweepActiveMissions, triggerSweepIntervalMs } from '../mission-cognition/mission-trigger-sweep.js';
+import { drainMissionEvents } from '../mission-cognition/mission-event-consumer.js';
 import { DEFAULT_LEASE_TTL_SECONDS } from '../../kernel/scheduler/leader-lease.js';
 
 // Stable per-process identifier for processing_log rows. Lease ownership is a
@@ -103,7 +104,8 @@ export class BackgroundProcessor {
     this.sweepingTriggers = true;
     try {
       const { get_database } = await import('../../database/connection.js');
-      const sweep = await sweepActiveMissions(get_database());
+      const db = get_database();
+      const sweep = await sweepActiveMissions(db);
       const line =
         `🩺 trigger sweep: ${sweep.missions_scanned} active, ` +
         `${sweep.missions_with_triggers} with triggers, ${sweep.stalled.length} stalled`;
@@ -111,6 +113,17 @@ export class BackgroundProcessor {
       else console.log(line);
       if (sweep.errors.length > 0) {
         console.warn(`⚠️ trigger sweep errors: ${sweep.errors.map(e => e.mission_id).join(', ')}`);
+      }
+      const { AutonomousExecutive } = await import('./autonomous-executive.js');
+      const drained = await drainMissionEvents(db, {
+        wake: (event) => {
+          if (event.event_type === 'trigger.fired') {
+            AutonomousExecutive.get_instance().requestTick();
+          }
+        },
+      });
+      if (drained.consumed > 0 || drained.failed > 0) {
+        console.log(`📨 mission events: ${drained.consumed} consumed, ${drained.failed} failed`);
       }
     } catch (err) {
       console.error('❌ trigger sweep failed:', err instanceof Error ? err.message : err);

@@ -336,6 +336,16 @@ export class AutonomousExecutive {
   }
 
   /**
+   * Event-driven wake: request an immediate tick on the already-running
+   * executive. No-op when the executive is stopped (never starts the loop),
+   * and single-flight (a concurrent tick is skipped by tick()'s own guard).
+   */
+  requestTick(): void {
+    if (this.interval === null) return;
+    this.tick().catch(err => console.error('Executive tick failed:', err));
+  }
+
+  /**
    * Compute adaptive cadence based on biological-heart metaphor.
    *
    * Survival deficit > 0.2 → adrenaline mode (2 min)
