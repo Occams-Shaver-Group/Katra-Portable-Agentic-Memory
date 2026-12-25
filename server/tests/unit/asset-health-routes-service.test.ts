@@ -41,6 +41,17 @@ const state = vi.hoisted(() => ({
   } as Record<string, unknown>,
   embeddingsReady: true,
   integrityReport: { total_memories: 42, orphaned: 0 } as Record<string, unknown>,
+  loopStatus: {
+    'background-processor': true,
+    'sleep-consolidation': true,
+    'autonomous-executive': false,
+  } as Record<string, boolean>,
+  leaderLeaseStatus: {
+    configured: true,
+    key: 'katra:scheduler:leader',
+    held: true,
+    reason: 'acquired',
+  } as Record<string, unknown>,
 }));
 
 vi.mock('../../src/kernel/storage/s3-asset-service.js', () => ({
@@ -89,6 +100,11 @@ vi.mock('../../src/services/integration/connector-registry.js', () => ({
   getConnectorHealthSummary: async () => ({ total: 2, healthy: 1, disabled: 1, unhealthy: 0 }),
 }));
 
+vi.mock('../../src/kernel/scheduler/registry.js', () => ({
+  getLoopStatus: () => state.loopStatus,
+  getLeaderLeaseStatus: () => state.leaderLeaseStatus,
+}));
+
 import { createAssetUploadUrl } from '../../src/services/orchestration/asset-routes-service.js';
 import {
   getHealthReport,
@@ -118,6 +134,17 @@ beforeEach(() => {
   };
   state.embeddingsReady = true;
   state.integrityReport = { total_memories: 42, orphaned: 0 };
+  state.loopStatus = {
+    'background-processor': true,
+    'sleep-consolidation': true,
+    'autonomous-executive': false,
+  };
+  state.leaderLeaseStatus = {
+    configured: true,
+    key: 'katra:scheduler:leader',
+    held: true,
+    reason: 'acquired',
+  };
 });
 
 afterEach(() => {
@@ -262,6 +289,19 @@ describe('getHealthReport / getLlmServiceStatus', () => {
       version: '1.0.0',
       memory_integrity: { total_memories: 42, orphaned: 0 },
       connectors: { total: 2, healthy: 1, disabled: 1, unhealthy: 0 },
+      scheduler: {
+        loops: {
+          'background-processor': true,
+          'sleep-consolidation': true,
+          'autonomous-executive': false,
+        },
+        leader: {
+          configured: true,
+          key: 'katra:scheduler:leader',
+          held: true,
+          reason: 'acquired',
+        },
+      },
     });
   });
 
@@ -286,6 +326,19 @@ describe('getHealthReport / getLlmServiceStatus', () => {
       version: '1.0.0',
       memory_integrity: { total_memories: 0, orphaned: 0 },
       connectors: { total: 2, healthy: 1, disabled: 1, unhealthy: 0 },
+      scheduler: {
+        loops: {
+          'background-processor': true,
+          'sleep-consolidation': true,
+          'autonomous-executive': false,
+        },
+        leader: {
+          configured: true,
+          key: 'katra:scheduler:leader',
+          held: true,
+          reason: 'acquired',
+        },
+      },
     });
   });
 

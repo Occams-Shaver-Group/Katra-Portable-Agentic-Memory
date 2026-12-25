@@ -37,6 +37,16 @@ const state = vi.hoisted(() => ({
   execStop: vi.fn(),
   flushProcedural: vi.fn(),
   restoreFromDB: vi.fn(),
+  tryAcquireLease: vi.fn(),
+  renewLease: vi.fn(),
+  releaseLease: vi.fn(),
+}));
+
+vi.mock('../../src/kernel/scheduler/leader-lease.js', () => ({
+  tryAcquireLease: state.tryAcquireLease,
+  renewLease: state.renewLease,
+  releaseLease: state.releaseLease,
+  DEFAULT_LEASE_TTL_SECONDS: 600,
 }));
 
 vi.mock('../../src/kernel/platform/connection.js', () => ({
@@ -148,6 +158,9 @@ import {
 const ENV_KEYS = [
   'COGNITIVE_CONTROL_ENABLED',
   'KATRA_DISABLE_SCHEDULERS',
+  'KATRA_DISABLE_LEADER_LEASE',
+  'KATRA_SCHEDULER_LEASE_KEY',
+  'KATRA_SCHEDULER_LEASE_TTL_SECONDS',
   'KATRA_DISABLE_BACKGROUND_PROCESSOR',
   'KATRA_DISABLE_SLEEP_CONSOLIDATION',
   'KATRA_DISABLE_AUTONOMOUS_EXECUTIVE',
@@ -204,6 +217,9 @@ beforeEach(() => {
   state.closeConnection.mockResolvedValue(undefined);
   state.flushProcedural.mockResolvedValue({ patterns_written: 0, errors: [] });
   state.restoreFromDB.mockResolvedValue(undefined);
+  state.tryAcquireLease.mockResolvedValue({ acquired: true, token: 'test-token' });
+  state.renewLease.mockResolvedValue(true);
+  state.releaseLease.mockResolvedValue(true);
 });
 
 afterEach(() => {
@@ -312,9 +328,17 @@ describe('startRuntime lifecycle', () => {
       'autonomous-executive': true,
     });
     expect(getLoopStatus()).toEqual(runtime.loopStatus);
+    expect(state.tryAcquireLease).toHaveBeenCalledWith('katra:scheduler:leader', 600);
+    expect(runtime.leaderLease).toEqual({
+      configured: true,
+      key: 'katra:scheduler:leader',
+      held: true,
+      reason: 'acquired',
+    });
 
     await runtime.shutdown();
 
+    expect(state.releaseLease).toHaveBeenCalledWith('katra:scheduler:leader', 'test-token');
     expect(state.bgStop).toHaveBeenCalledTimes(1);
     expect(state.sleepStop).toHaveBeenCalledTimes(1);
     expect(state.execStop).toHaveBeenCalledTimes(1);
