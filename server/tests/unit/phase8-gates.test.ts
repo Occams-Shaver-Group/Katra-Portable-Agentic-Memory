@@ -188,7 +188,7 @@ describe('skill evolution gates — candidate → replay → canary → promotio
     }, untrusted);
     expect(denied.map(d => d.text).join('')).toContain('trusted caller');
     // Flag-off: plain Unknown tool, indistinguishable.
-    delete process.env.COGNITIVE_CONTROL_ENABLED;
+    process.env.COGNITIVE_CONTROL_ENABLED = 'off';
     await expect(dispatchActivationTool('promote_skill_version', { candidate_id: 'cand_x' }, trusted))
       .rejects.toThrow('Unknown tool: promote_skill_version');
   });

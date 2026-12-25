@@ -1,17 +1,17 @@
 # MCP Tools Reference
 
-Katra (the self-hosted cognitive memory appliance) exposes **84 tools** via the Model Context Protocol (MCP) on a default deployment — every feature flag off, i.e. exactly what `tools/list` returns out of the box (see [Registered surface](#registered-surface-and-what-the-flags-add)). All tools are accessible through the MCP endpoint at `http://<host>:3112/mcp` (host port 3112 → container port 3100). The transport is **POST-only streamable HTTP** — `GET /mcp` returns 405 (standalone SSE streams are not supported). A plain `GET /health` on the same port (3112) reports service health without authentication.
+Katra (the self-hosted cognitive memory appliance) exposes **110 tools** via the Model Context Protocol (MCP) on a default deployment — the cognitive control plane on in `write` mode (its default since Phase 4) and the other feature flags off, i.e. exactly what `tools/list` returns out of the box (see [Registered surface](#registered-surface-and-what-the-flags-add)). All tools are accessible through the MCP endpoint at `http://<host>:3112/mcp` (host port 3112 → container port 3100). The transport is **POST-only streamable HTTP** — `GET /mcp` returns 405 (standalone SSE streams are not supported). A plain `GET /health` on the same port (3112) reports service health without authentication.
 
 ## Registered surface (and what the flags add)
 
-`tools/list` reports **84 tools** on a default deployment: `COGNITIVE_CONTROL_ENABLED` off,
+`tools/list` reports **110 tools** on a default deployment: `COGNITIVE_CONTROL_ENABLED` defaults to `write` since Phase 4 (the cognitive control plane is on by default),
 `COGNITIVE_SCHEDULER_MODE` off, `PER_IDENTITY_PERSONALITY` off, `FOCUSED_IMAGINATION` off,
 `CREATIVE_BATON_PROMOTION` off, `COGNITIVE_TEAM_ALLOCATION` off. That
 number is *measured, not hand-maintained* — `server/tests/unit/mcp-tool-surface-docs.test.ts` counts
 the registered tools in `server/src/mcp-server.ts` and fails if this page or the README states
 anything else.
 
-Those 84 are **69 catalogued tools** (every `###` entry below except the flag-gated
+Those 110 are **95 catalogued tools** (every `###` entry below except the flag-gated
 `get_my_personality`, `run_focused_consolidation`, `get_salience_trace`,
 `generate_imagination_seeds`, `get_idea_archive`, `run_imagination_cycle`, `get_creative_baton`,
 `promote_creative_baton`, `baton_candidates_to_work_items`, `record_candidate_outcome`,
@@ -34,33 +34,33 @@ Feature flags grow the same surface. Totals are `tools/list` counts:
 
 | Flags | `tools/list` | Added over the default |
 | --- | --- | --- |
-| all off (**default**) | **84** | — |
-| `PER_IDENTITY_PERSONALITY=1` | **85** | +1 — `get_my_personality` (catalogued below) |
-| `FOCUSED_IMAGINATION=1` | **94** | +10 — `run_focused_consolidation`, `get_salience_trace`, `generate_imagination_seeds`, `get_idea_archive`, `run_imagination_cycle`, `get_creative_baton`, `baton_candidates_to_work_items`, `record_candidate_outcome`, `get_imagination_metrics`, `record_experiment_observation` (catalogued below) |
-| `FOCUSED_IMAGINATION=1` + `CREATIVE_BATON_PROMOTION=1` | **95** | +1 — `promote_creative_baton` (the promotion flag on its own adds nothing: it is meaningless without the family flag) |
-| `COGNITIVE_TEAM_ALLOCATION=1` | **90** | +6 — `assign_thinking_mode`, `get_active_mode`, `create_inheritance_envelope`, `allocate_cognitive_portfolio`, `plan_independent_first_pass`, `synthesize_portfolios` (catalogued below; the family is gated on its own flag, so a deployment may run the single-agent imagination surface without ever assembling a team) |
-| `COGNITIVE_CONTROL_ENABLED=read` or `write` | **110** | +26 — mission state, state deltas, epistemic ledger, batons, allocator evidence/counterfactuals, skill-candidate lifecycle (`server/src/services/mission-cognition/`) |
+| all off (**default**) | **110** | — |
+| `PER_IDENTITY_PERSONALITY=1` | **111** | +1 — `get_my_personality` (catalogued below) |
+| `FOCUSED_IMAGINATION=1` | **120** | +10 — `run_focused_consolidation`, `get_salience_trace`, `generate_imagination_seeds`, `get_idea_archive`, `run_imagination_cycle`, `get_creative_baton`, `baton_candidates_to_work_items`, `record_candidate_outcome`, `get_imagination_metrics`, `record_experiment_observation` (catalogued below) |
+| `FOCUSED_IMAGINATION=1` + `CREATIVE_BATON_PROMOTION=1` | **121** | +1 — `promote_creative_baton` (the promotion flag on its own adds nothing: it is meaningless without the family flag) |
+| `COGNITIVE_TEAM_ALLOCATION=1` | **116** | +6 — `assign_thinking_mode`, `get_active_mode`, `create_inheritance_envelope`, `allocate_cognitive_portfolio`, `plan_independent_first_pass`, `synthesize_portfolios` (catalogued below; the family is gated on its own flag, so a deployment may run the single-agent imagination surface without ever assembling a team) |
+| `COGNITIVE_CONTROL_ENABLED=read` or `write` | **110** | +0 — on by default (Phase 4) — mission state, state deltas, epistemic ledger, batons, allocator evidence/counterfactuals, skill-candidate lifecycle (`server/src/services/mission-cognition/`) |
 | `COGNITIVE_SCHEDULER_MODE=shadow` or `recommend` or `allocate_internal` (with the row above) | **123** | +13 more — scheduler queue/decision, uncertainty, trigger and experiment tools |
-| `PER_IDENTITY_PERSONALITY=1` with a cognitive-control row | **85 / 111 / 124** | both — the flags are independent |
+| `PER_IDENTITY_PERSONALITY=1` with a cognitive-control row | **111 / 111 / 124** | both — the flags are independent |
 
 `FOCUSED_IMAGINATION` is independent of every row above: it adds its **10** (and its **11th** with
-`CREATIVE_BATON_PROMOTION`) wherever it is set — **94 / 95** for the family on the promotion flag
-off and on, **95** with `PER_IDENTITY_PERSONALITY=1`, **96** with both, **121** with the
-cognitive-control row, **134** with a scheduler mode, and **135** with all of them on. (ITER-5
+`CREATIVE_BATON_PROMOTION`) wherever it is set — **120 / 121** for the family on the promotion flag
+off and on, **121** with `PER_IDENTITY_PERSONALITY=1`, **122** with both, **121** with a
+cognitive-control row (which is on by default), **134** with a scheduler mode, and **135** with all
+of them on. (ITER-5
 contributed the salience trace pair, ITER-6 the imagination pair, ITER-7 the
 cycle/baton/adapter/outcome quartet and — behind the second flag — the promotion, and ITER-9 the
-metrics read plus the one gated experiment-observation write; the default surface is unchanged
-because every one of them is flag-gated.)
+metrics read plus the one gated experiment-observation write; every one of them is flag-gated.)
 
 `COGNITIVE_TEAM_ALLOCATION` is independent of every other row as well: it adds its **6**
-wherever it is set — **90** on its own, **91** with `PER_IDENTITY_PERSONALITY=1`, **100** with
-`FOCUSED_IMAGINATION=1`, **101** with the promotion flag too, **116** with the cognitive-control row,
-**129** with a scheduler mode and **141** with everything on. (ITER-8 contributed the team layer:
+wherever it is set — **116** on its own, **117** with `PER_IDENTITY_PERSONALITY=1`, **126** with
+`FOCUSED_IMAGINATION=1`, **127** with the promotion flag too, **116** with a cognitive-control row
+(which is on by default), **129** with a scheduler mode and **141** with everything on. (ITER-8 contributed the team layer:
 expiring thinking modes, the bounded inheritance envelope, the portfolio allocator, the independent
 first pass and synthesis.)
 
 `COGNITIVE_ACTIVATION_KILL_SWITCH=1` forces the scheduler mode back to `off` (those last 13 tools
-disappear again); the cognitive-control plane is off in production by default.
+disappear again); the cognitive-control plane is on in production by default — `COGNITIVE_CONTROL_ENABLED` defaults to `write` since Phase 4, and setting it to `off` removes the plane's 26 tools.
 
 ## Authentication & Identity Separation
 
@@ -871,6 +871,272 @@ Returns learned Q-values and softmax selection probabilities for each available 
 | Parameter | Type | Required |
 |---|---|---|
 | state_key | string | Yes |
+
+---
+
+## Cognitive Control Plane (`COGNITIVE_CONTROL_ENABLED`, default `write`)
+
+The long-horizon cognitive control plane — mission state, state deltas, the epistemic ledger, cognitive batons, controlled activation evidence and the skill-candidate lifecycle (`server/src/services/mission-cognition/`). All 26 tools below are registered whenever `COGNITIVE_CONTROL_ENABLED` is not `off`; since Phase 4 the default is `write` (the plane is on by default). With `COGNITIVE_CONTROL_ENABLED=read` the same tools are registered but mutating verbs are refused; with `COGNITIVE_CONTROL_ENABLED=off` they are `Unknown tool`. The 13 scheduler, uncertainty, trigger and experiment tools additionally require `COGNITIVE_SCHEDULER_MODE != off` (see the flag table above).
+
+### create_mission_v2
+
+Create a rich long-horizon mission with explicit success criteria, stop conditions, authority class (A/B/C), and constraints. Returns the mission id and initial version. Part of the cognitive control plane (local testing).
+
+| Parameter | Type | Required | Default |
+|---|---|---|---|
+| title | string | Yes | — |
+| intent | string | No | — |
+| owner_id | string | No | caller's identity |
+| success_criteria | array | No | `[]` |
+| stop_conditions | string[] | No | — |
+| constraints | `[{id, kind, description}]` | No | — |
+| authority_class | enum: `A`, `B`, `C` | No | — |
+| objectives | array | No | — |
+| shared_id | string | No | — |
+
+### get_mission_state
+
+Read the authoritative mission state (current or a specified version). Mission State outranks chat history for operational truth.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+| version | number (positive integer) | No |
+
+### submit_state_delta
+
+Submit a typed state delta against base_mission_version. Validated, deduplicated by idempotency key, version-checked, merged or routed to conflict. Returns delta id and status.
+
+| Parameter | Type | Required | Default |
+|---|---|---|---|
+| mission_id | string | Yes | — |
+| base_mission_version | number (positive integer) | Yes | — |
+| delta_type | string | Yes | — |
+| operations | object[] | No | `[]` |
+| ledger_entries | array | No | — |
+| rationale | string | Yes | — |
+| confidence | number (0–1) | No | 0.5 |
+| idempotency_key | string | No | — |
+| evidence_refs | string[] | No | — |
+| expected_effects | string[] | No | — |
+| human_gate | enum | No | — |
+| skills_used | object | No | — |
+| baton_id | string | No | — |
+| work_item_id | string | No | — |
+
+### set_mission_shared_id
+
+Set, change, or CLEAR a mission's shared_id — the field that decides whether team identities can see it. Requires the mission owner or a trusted caller (operator). Recorded on the event rail.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+| shared_id | string \| null | Yes |
+| reason | string | Yes |
+
+### list_state_deltas
+
+Audit a mission change history: proposed/accepted/rejected/conflict deltas.
+
+| Parameter | Type | Required | Default |
+|---|---|---|---|
+| mission_id | string | Yes | — |
+| limit | number (1–200) | No | 50 |
+
+### query_epistemic_ledger
+
+Retrieve typed, dependency-linked epistemic entries (claims, evidence, assumptions, uncertainties, decisions, experiments) for a mission.
+
+| Parameter | Type | Required | Default |
+|---|---|---|---|
+| mission_id | string | Yes | — |
+| entry_id | string | No | — |
+| entry_type | string | No | — |
+| status | string | No | — |
+| limit | number (1–200) | No | 50 |
+
+### compile_cognitive_baton
+
+Compile and issue an immutable cognitive baton: minimum sufficient context for one reasoning episode, bound to a mission version, with blindness policy and capability references.
+
+| Parameter | Type | Required | Default |
+|---|---|---|---|
+| mission_id | string | Yes | — |
+| mission_version | number (positive integer) | No | — |
+| recipient_id | string | Yes | — |
+| mode | enum: `execute`, `explore`, `challenge`, `synthesize`, `verify`, `monitor` | Yes | — |
+| objective | string | Yes | — |
+| non_objectives | string[] | No | — |
+| deliverable | string | Yes | — |
+| required_delta_types | string[] | No | — |
+| stop_conditions | string[] | No | — |
+| budget | `{max_cost?, max_hours?}` | No | — |
+| blindness | `{enabled, withheld_classes}` | No | — |
+| skill_versions | object | No | — |
+| expires_at | string | No | — |
+| ttl_seconds | number (positive integer, ≤7 days) | No | 24 hours |
+
+### get_cognitive_baton
+
+Retrieve an issued baton if authorized and unexpired. Stale (pre-version-advance) batons are revoked automatically.
+
+| Parameter | Type | Required |
+|---|---|---|
+| baton_id | string | Yes |
+
+### checkpoint_mission
+
+Create a durable version checkpoint of the current mission state (with version-history compaction).
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+
+### resume_mission
+
+Resume a mission after context loss: current state, version, deltas since checkpoint, and next recommended cognition — no chat replay needed.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+
+### set_scheduler_mode
+
+Move COGNITIVE_SCHEDULER_MODE one rung at a time (off→shadow→recommend→allocate_internal), or downward freely. recommend and above require the stored-evidence gate (≥50 evidenced decisions + human-read acknowledgement). allocate_gated is not implemented (§4.6) and is refused. Every transition/refusal is recorded in the activation ledger. Trusted callers only.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mode | enum: `off`, `shadow`, `recommend`, `allocate_internal`, `allocate_gated` | Yes |
+| reason | string | Yes |
+
+### opt_in_mission
+
+Enable scheduler allocation-influence for ONE mission, with a stated reason (Phase 6, per-mission opt-in). Recorded in the opt-in register and activation ledger.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+| reason | string | Yes |
+
+### revoke_mission_opt_in
+
+Revoke a mission opt-in. Takes effect immediately (runtime read — no rebuild). Recorded in the activation ledger.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+| reason | string | Yes |
+
+### get_allocation_evidence
+
+The evidence gate state, computed from STORED records: evidenced decisions, agreement rate, human-read acknowledgement, threshold, open/closed.
+
+Takes no arguments.
+
+### acknowledge_evidence
+
+Record that a human has read the scheduler evidence figures. The figures are COMPUTED from stored records at acknowledgement time — never taken from the caller. Trusted callers only.
+
+| Parameter | Type | Required |
+|---|---|---|
+| note | string | No |
+
+### get_activation_ledger
+
+Who changed what mode/opt-in, when, on what evidence: the activation ledger (mode changes, refusals, opt-ins, revocations, cycle starts/halts, counterfactuals, acknowledgements).
+
+| Parameter | Type | Required |
+|---|---|---|
+| limit | number (1–200) | No |
+
+### get_allocation_counterfactual
+
+For an influenced allocation: what was chosen and what the existing allocator would have done instead, with the recorded reason.
+
+| Parameter | Type | Required |
+|---|---|---|
+| counterfactual_id | string | No |
+| mission_id | string | No |
+
+### record_allocator_observation
+
+Record what the existing allocator actually did for a scheduler decision (manual evidence accumulation for the gate; the shadow pass also auto-observes). Omit agent_id when no allocation happened.
+
+| Parameter | Type | Required |
+|---|---|---|
+| decision_id | string | Yes |
+| agent_id | string | No |
+| note | string | No |
+
+### get_scheduler_recommendation
+
+ADVISORY ONLY (recommend mode and above): the latest scheduler decision's recommended work item and agent, with rationale. No allocation path reads this.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+
+### propose_skill_candidate
+
+Register a skill-version candidate against an existing skill (Phase 8 gate chain step 1 of 4: candidate). Trusted callers only; recorded in skill_evolution.
+
+| Parameter | Type | Required |
+|---|---|---|
+| skill | string | Yes |
+| version | string | Yes |
+| note | string | Yes |
+
+### run_skill_replay
+
+Replay a candidate against historical missions read from stored records; report the regression verdict (pass / fail / insufficient). A single good run is insufficient by construction (Phase 8, §4.13/§4.16).
+
+| Parameter | Type | Required |
+|---|---|---|
+| candidate_id | string | Yes |
+
+### start_skill_canary
+
+Start a scoped canary for a candidate on ONE mission. Requires a passing replay; refused (and recorded) otherwise. Reversible via outcome recording (Phase 8, §4.14).
+
+| Parameter | Type | Required |
+|---|---|---|
+| candidate_id | string | Yes |
+| mission_id | string | Yes |
+
+### complete_skill_canary
+
+Record the canary outcome (ok / regressed) — the evidence promotion will require (Phase 8, §4.14).
+
+| Parameter | Type | Required |
+|---|---|---|
+| candidate_id | string | Yes |
+| outcome | enum: `ok`, `regressed` | Yes |
+
+### promote_skill_version
+
+Promote a candidate to the current skill version. Refused UNLESS both replay evidence (pass) and a completed ok-canary exist; every refusal is recorded (Phase 8, §4.12).
+
+| Parameter | Type | Required |
+|---|---|---|
+| candidate_id | string | Yes |
+
+### pin_skill_version
+
+Pin a skill version to an active mission — the explicit migration approval of §4.15. Trusted callers only; recorded.
+
+| Parameter | Type | Required |
+|---|---|---|
+| mission_id | string | Yes |
+| skill | string | Yes |
+| version | string | Yes |
+
+### get_skill_candidate_state
+
+The full gate-chain state of a candidate: proposal, replay verdict, canary status, promotion. Read-only.
+
+| Parameter | Type | Required |
+|---|---|---|
+| candidate_id | string | Yes |
 
 ---
 

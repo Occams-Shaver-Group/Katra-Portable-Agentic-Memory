@@ -366,7 +366,7 @@ describe('Phase-6 MCP surface', () => {
   });
 
   it('activation tools are unreachable when the plane is off — plain Unknown tool', async () => {
-    delete process.env.COGNITIVE_CONTROL_ENABLED;
+    process.env.COGNITIVE_CONTROL_ENABLED = 'off';
     await expect(
       dispatchActivationTool('set_scheduler_mode', { mode: 'shadow', reason: 'x' }, trusted),
     ).rejects.toThrow('Unknown tool: set_scheduler_mode');

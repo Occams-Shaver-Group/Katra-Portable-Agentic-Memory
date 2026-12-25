@@ -1052,7 +1052,7 @@ const tools = [
 ];
 
 // ── Long-horizon cognitive control plane (local testing, no-publish branch) ──
-// Registered only when COGNITIVE_CONTROL_ENABLED != off (production default off).
+// Registered only when COGNITIVE_CONTROL_ENABLED != off (default write since Phase 4).
 // The Phase-4 scheduler + Phase-5 uncertainty tools additionally require
 // COGNITIVE_SCHEDULER_MODE != off; the Phase-6 activation tools stay registered
 // (set_scheduler_mode must be reachable from `off` — the evidence gate inside

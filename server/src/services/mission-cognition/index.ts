@@ -1,6 +1,6 @@
 // Facade + feature-flag gate for the long-horizon cognitive control plane.
-// COGNITIVE_CONTROL_ENABLED = off | read | write (default off).
-// When off (production default), none of this module is reachable via MCP.
+// COGNITIVE_CONTROL_ENABLED = off | read | write (default write — on by default since Phase 4).
+// When off, none of this module is reachable via MCP.
 // Part of the no-publish branch feat/cognitive-control-local.
 import type { Db } from 'mongodb';
 import { ensureMissionCognitionIndexes } from './collections.js';
@@ -13,7 +13,7 @@ import { adoptLegacyMission } from './adapter.js';
 export type CognitiveControlMode = 'off' | 'read' | 'write';
 
 export function cognitiveControlMode(): CognitiveControlMode {
-  const value = (process.env.COGNITIVE_CONTROL_ENABLED ?? 'off').toLowerCase();
+  const value = (process.env.COGNITIVE_CONTROL_ENABLED ?? 'write').toLowerCase();
   if (value === 'write') return 'write';
   if (value === 'read') return 'read';
   return 'off';

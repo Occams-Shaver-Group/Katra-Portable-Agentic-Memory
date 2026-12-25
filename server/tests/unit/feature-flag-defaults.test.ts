@@ -3,8 +3,9 @@
  *
  * Freezes the CURRENT default state of the cognitive feature flags so later
  * refactor phases cannot silently flip them. These defaults are the baseline;
- * the owner's Phase 4 decision will flip cognitive defaults deliberately in
- * that phase (and update this snapshot with it).
+ * Phase 4 deliberately flipped the cognitive-control plane default to `write`
+ * (the owner's Phase-4 decision: the plane is always on) and updated this
+ * snapshot with it.
  *
  * Every test is hermetic: the relevant process.env keys are saved before and
  * restored after each test, and the scheduler's runtime override is reset.
@@ -56,7 +57,7 @@ describe('feature-flag defaults baseline (F0.4)', () => {
       creativeBatonPromotionEnabled: creativeBatonPromotionEnabled(),
       cognitiveTeamAllocationEnabled: cognitiveTeamAllocationEnabled(),
     }).toEqual({
-      cognitiveControlMode: 'off',
+      cognitiveControlMode: 'write',
       schedulerMode: 'off',
       focusedImaginationEnabled: false,
       creativeBatonPromotionEnabled: false,
@@ -65,8 +66,8 @@ describe('feature-flag defaults baseline (F0.4)', () => {
   });
 
   describe('cognitiveControlMode', () => {
-    it('defaults to off when COGNITIVE_CONTROL_ENABLED is unset', () => {
-      expect(cognitiveControlMode()).toBe('off');
+    it('defaults to write when COGNITIVE_CONTROL_ENABLED is unset', () => {
+      expect(cognitiveControlMode()).toBe('write');
     });
 
     it('fails closed to off on unknown values', () => {
