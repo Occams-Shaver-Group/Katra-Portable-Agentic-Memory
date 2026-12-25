@@ -138,6 +138,29 @@ vi.mock('../../src/database/connection.js', () => ({
             },
           };
         }
+        if (name === 'memory_nodes') {
+          return {
+            find: (_filter: any) => {
+              const cursor: any = {
+                sort: (_s: any) => cursor,
+                limit: (_n: number) => cursor,
+                toArray: async () => [],
+              };
+              return cursor;
+            },
+          };
+        }
+        if (name === 'memory_edges') {
+          return {
+            find: (_filter: any) => {
+              const cursor: any = {
+                limit: (_n: number) => cursor,
+                toArray: async () => [],
+              };
+              return cursor;
+            },
+          };
+        }
         throw new Error(`unexpected collection ${name}`);
       },
     };

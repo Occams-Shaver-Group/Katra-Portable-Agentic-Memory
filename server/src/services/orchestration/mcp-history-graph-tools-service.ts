@@ -15,6 +15,13 @@ import { z } from 'zod';
 import { get_database, is_database_connected } from '../../database/connection.js';
 import { resolveUserId } from '../../kernel/auth/caller-identity.js';
 import { buildScopeFilter } from '../memory/memory-scope-service.js';
+import {
+  mergeKnowledgeNodes,
+  mergeKnowledgeRelationships,
+  readLegacyKnowledgeNodes,
+  readLegacyKnowledgeRelationships,
+  findLegacyKnowledgeNodesByIds,
+} from '../memory/knowledge-graph-dual-read.js';
 import { working_memory_service } from '../memory/working-memory-service.js';
 import { GoalManager } from '../processing/goal-manager.js';
 
@@ -173,10 +180,16 @@ export async function handleExploreGraph(args: unknown): Promise<TextContent[]> 
     }
   }
 
-  const nodes = await db.collection('knowledge_nodes')
+  const unifiedNodes = await db.collection('knowledge_nodes')
     .find(nodeFilter)
     .limit(input.limit)
     .toArray();
+  const legacyNodes = await readLegacyKnowledgeNodes(db, {
+    scopeFilter,
+    query: input.query,
+    limit: input.limit,
+  });
+  const nodes = mergeKnowledgeNodes(unifiedNodes, legacyNodes).slice(0, input.limit);
 
   // Node identity/label helpers. Nodes store their business fields under
   // `properties` (name/summary), and relationships reference nodes by the
@@ -193,10 +206,12 @@ export async function handleExploreGraph(args: unknown): Promise<TextContent[]> 
     // Relationships link nodes by their UUID `id`, so match on that.
     const nodeUuids = nodes.map(n => n.id).filter(Boolean);
     for (const n of nodes) if (n.id) idToName.set(n.id, nodeName(n));
-    edges = await db.collection('knowledge_relationships')
+    const unifiedEdges = await db.collection('knowledge_relationships')
       .find({ $or: [{ from_id: { $in: nodeUuids } }, { to_id: { $in: nodeUuids } }] })
       .limit(50)
       .toArray();
+    const legacyEdges = await readLegacyKnowledgeRelationships(db, { nodeIds: nodeUuids, limit: 50 });
+    edges = mergeKnowledgeRelationships(unifiedEdges, legacyEdges).slice(0, 50);
     // Resolve any endpoint names we don't already have loaded, for readability.
     const missing = new Set<string>();
     for (const e of edges) {
@@ -208,6 +223,11 @@ export async function handleExploreGraph(args: unknown): Promise<TextContent[]> 
         .find({ id: { $in: [...missing] } })
         .toArray();
       for (const n of extra) if (n.id) idToName.set(n.id, nodeName(n));
+      const stillMissing = [...missing].filter((id) => !idToName.has(id));
+      if (stillMissing.length > 0) {
+        const legacyExtra = await findLegacyKnowledgeNodesByIds(db, stillMissing);
+        for (const n of legacyExtra) if (n.id) idToName.set(n.id, nodeName(n));
+      }
     }
   }
 
