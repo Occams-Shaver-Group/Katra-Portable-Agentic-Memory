@@ -501,3 +501,102 @@ export async function listTraceReadyInputs(
     .toArray()) as unknown as TraceReadySalienceInput[];
   return rows;
 }
+
+// ── Ingestion gate helpers ───────────────────────────────────────────────────
+
+/** An ingested episodic event reduced to the fields salience scoring reads. */
+export interface IngestSalienceEvent {
+  timestamp?: string | number | Date;
+  user_id?: string;
+  metadata?: { emotional_tags?: { arousal?: number; valence?: number } };
+}
+
+/**
+ * The deterministic salience parameters derived from one episodic event.
+ * `nowMs` is injectable for tests; an unparseable/absent timestamp reads as
+ * "now" (hoursSinceEvent 0).
+ */
+export function ingestSalienceParams(
+  event: IngestSalienceEvent,
+  nowMs?: number,
+): SalienceParams {
+  const now = nowMs ?? Date.now();
+  let hoursSinceEvent = 0;
+  const timestamp = event?.timestamp;
+  if (timestamp !== undefined && timestamp !== null) {
+    const then = timestamp instanceof Date
+      ? timestamp.getTime()
+      : new Date(timestamp).getTime();
+    if (Number.isFinite(then)) {
+      hoursSinceEvent = Math.max(0, (now - then) / (1000 * 60 * 60));
+    }
+  }
+  const tags = event?.metadata?.emotional_tags;
+  return {
+    hoursSinceEvent,
+    emotionalIntensity: tags?.arousal ?? 0.5,
+    goalRelevance: 0,
+    novelty: 0.4,
+    frequencyRarity: 0.5,
+    intensity: tags?.valence ?? 0.5,
+    confidence: 0.5,
+  };
+}
+
+export interface EventSalienceOutcome {
+  result: SalienceResult;
+  directive: ProcessingDirective;
+  persisted: boolean;
+  /** null when event.user_id was missing/empty or persistence was skipped/failed */
+  input_id: string | null;
+}
+
+/**
+ * Score one ingested event for its identity, persist the trace-ready input
+ * (bounded per identity by persistSalienceInput) when a non-empty user_id is
+ * given, and return the result plus the processing directive of its tier.
+ * Persistence failures are non-fatal: `persisted: false` and the gate still
+ * gets its result/directive. Numbers only — never event text.
+ */
+export async function scoreEventSalience(
+  db: Db | null,
+  event: IngestSalienceEvent,
+  opts?: { nowMs?: number },
+): Promise<EventSalienceOutcome> {
+  const service = SalienceService.get_instance();
+  const userId = String(event?.user_id ?? '').trim();
+  const params = ingestSalienceParams(event, opts?.nowMs);
+  const { result, trace_ready } = service.computeStampedSalience(params, { user_id: userId });
+  const directive = service.getProcessingDirective(result.tier);
+
+  let persisted = false;
+  let input_id: string | null = null;
+  if (db && userId) {
+    try {
+      const saved = await persistSalienceInput(db, trace_ready);
+      persisted = Boolean(saved?.persisted);
+      input_id = persisted ? (saved.row?.input_id ?? trace_ready.input_id) : null;
+      if (!persisted) {
+        console.warn(`⚠️ salience input not persisted: ${saved?.reason ?? 'unknown reason'}`);
+      }
+    } catch (err) {
+      persisted = false;
+      input_id = null;
+      console.warn(
+        '⚠️ salience input persistence failed (non-fatal):',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  return { result, directive, persisted, input_id };
+}
+
+/** The attention gate: full extraction when the tier's directive says compute
+ *  an embedding (high/medium) or the event is marked cautious. */
+export function shouldUseFullExtraction(
+  directive: ProcessingDirective,
+  emotionalTags?: { caution?: boolean },
+): boolean {
+  return directive.compute_embedding || Boolean(emotionalTags?.caution);
+}

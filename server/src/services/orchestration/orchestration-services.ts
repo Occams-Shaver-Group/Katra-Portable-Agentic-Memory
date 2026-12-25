@@ -1,5 +1,5 @@
 /**
- * Service Orchestration Layer — Dedicated service classes for the five missing
+ * Service Orchestration Layer — Dedicated service classes for the four missing
  * orchestrators identified in the Graphify gap analysis.
  *
  * Each follows the singleton pattern (EmbeddingService / ReflectionStore convention),
@@ -7,11 +7,10 @@
  * the MCP server to delegate to.
  *
  * Services:
- *  1. SalienceService — attention state management
- *  2. DriveStateService — homeostatic drive orchestration (wraps MotivationalEngine)
- *  3. EmotionalContextService — emotional metadata index
- *  4. IdentityKernelService — identity integrity validation
- *  5. ActionPolicyService — learned Q-value policy access (wraps DecisionActionService)
+ *  1. DriveStateService — homeostatic drive orchestration (wraps MotivationalEngine)
+ *  2. EmotionalContextService — emotional metadata index
+ *  3. IdentityKernelService — identity integrity validation
+ *  4. ActionPolicyService — learned Q-value policy access (wraps DecisionActionService)
  */
 
 import { get_database } from '../../database/connection.js';
@@ -19,133 +18,7 @@ import { DecisionActionService } from '../processing/decision-action-service.js'
 import type { ConsolidationProfile } from '../infrastructure/consolidation-output-bus.js';
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 1. SALIENCE SERVICE
-// ──────────────────────────────────────────────────────────────────────────────
-
-export interface SalienceState {
-  mode: 'exploration' | 'task_execution' | 'reflection' | 'alert' | 'idle';
-  active_entities: Array<{ entity: string; salience: number }>;
-  attention_span_seconds: number;
-  last_shift: string;
-}
-
-export interface AttentionReport {
-  high_salience_count: number;
-  medium_salience_count: number;
-  low_salience_count: number;
-  avg_salience: number;
-  dominant_focus: string | null;
-  generated_at: string;
-}
-
-export class SalienceService {
-  private static instance: SalienceService;
-  private currentMode: SalienceState['mode'] = 'idle';
-  private entitySalience: Map<string, { salience: number; last_updated: Date }> = new Map();
-  private attentionStart: Date = new Date();
-  private _initialized = false;
-
-  private constructor() {}
-
-  static get_instance(): SalienceService {
-    if (!SalienceService.instance) {
-      SalienceService.instance = new SalienceService();
-    }
-    return SalienceService.instance;
-  }
-
-  /** Load persisted salience from MongoDB on first use. Safe to call multiple times. */
-  async initialize(): Promise<void> {
-    if (this._initialized) return;
-    try {
-      const db = get_database();
-      if (!db) return;
-      const rows = await db.collection('entity_salience').find({}).toArray();
-      for (const row of rows) {
-        if (row.entity && row.salience != null) {
-          this.entitySalience.set(row.entity, {
-            salience: row.salience,
-            last_updated: row.last_updated ? new Date(row.last_updated) : new Date(),
-          });
-        }
-      }
-      this._initialized = true;
-    } catch (err) {
-      console.error('[SalienceService] initialize failed:', err);
-    }
-  }
-
-  getCurrentSalience(): SalienceState {
-    const entities = Array.from(this.entitySalience.entries())
-      .map(([entity, data]) => ({ entity, salience: data.salience }))
-      .sort((a, b) => b.salience - a.salience)
-      .slice(0, 10);
-
-    return {
-      mode: this.currentMode,
-      active_entities: entities,
-      attention_span_seconds: Math.floor((Date.now() - this.attentionStart.getTime()) / 1000),
-      last_shift: this.attentionStart.toISOString(),
-    };
-  }
-
-  async shiftSalience(entity: string, weight: number): Promise<void> {
-    const existing = this.entitySalience.get(entity);
-    const decayed = existing ? existing.salience * 0.85 : 0;
-    const salience = Math.min(1, decayed + weight);
-    const last_updated = new Date();
-    this.entitySalience.set(entity, { salience, last_updated });
-
-    // Persist to MongoDB
-    try {
-      const db = get_database();
-      if (db) {
-        await db.collection('entity_salience').updateOne(
-          { entity },
-          { $set: { entity, salience, last_updated } },
-          { upsert: true }
-        );
-      }
-    } catch (err) {
-      console.error('[SalienceService] persist failed:', err);
-    }
-
-    // Determine mode from highest-salience entity
-    const top = this.getCurrentSalience().active_entities[0];
-    if (top && top.salience > 0.8) {
-      this.currentMode = 'alert';
-    } else if (top && top.salience > 0.4) {
-      this.currentMode = 'task_execution';
-    } else {
-      this.currentMode = 'exploration';
-    }
-
-    this.attentionStart = new Date();
-  }
-
-  getAttentionReport(): AttentionReport {
-    const entities = Array.from(this.entitySalience.values());
-    const high = entities.filter(e => e.salience >= 0.6).length;
-    const medium = entities.filter(e => e.salience >= 0.3 && e.salience < 0.6).length;
-    const low = entities.filter(e => e.salience < 0.3).length;
-    const avg = entities.length > 0
-      ? entities.reduce((s, e) => s + e.salience, 0) / entities.length
-      : 0;
-    const top = this.getCurrentSalience().active_entities[0];
-
-    return {
-      high_salience_count: high,
-      medium_salience_count: medium,
-      low_salience_count: low,
-      avg_salience: avg,
-      dominant_focus: top?.entity ?? null,
-      generated_at: new Date().toISOString(),
-    };
-  }
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-// 2. DRIVE STATE SERVICE
+// 1. DRIVE STATE SERVICE
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface DriveStateSnapshot {
@@ -211,7 +84,7 @@ export class DriveStateService {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 3. EMOTIONAL CONTEXT SERVICE
+// 2. EMOTIONAL CONTEXT SERVICE
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface EmotionalContext {
@@ -327,7 +200,7 @@ export class EmotionalContextService {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 4. IDENTITY KERNEL SERVICE
+// 3. IDENTITY KERNEL SERVICE
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface IdentityKernel {
@@ -431,7 +304,7 @@ export class IdentityKernelService {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
-// 5. ACTION POLICY SERVICE
+// 4. ACTION POLICY SERVICE
 // ──────────────────────────────────────────────────────────────────────────────
 
 export interface ActionPolicyEntry {
@@ -502,7 +375,6 @@ export class ActionPolicyService {
 // Singleton exports
 // ──────────────────────────────────────────────────────────────────────────────
 
-export const salienceService = SalienceService.get_instance();
 export const driveStateService = DriveStateService.get_instance();
 export const emotionalContextService = EmotionalContextService.get_instance();
 export const identityKernelService = IdentityKernelService.get_instance();
