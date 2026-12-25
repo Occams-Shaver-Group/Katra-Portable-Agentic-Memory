@@ -11,7 +11,7 @@
  */
 
 import type { CapabilityInput, CapabilityResult } from '../capability.js';
-import type { CallerIdentity } from '../../auth/caller-identity.js';
+import type { CallerIdentity } from '../../../../kernel/auth/caller-identity.js';
 
 export interface DriverContext {
   /** Approval-gated vaultHttp bound to `caller` + `secretId` for this

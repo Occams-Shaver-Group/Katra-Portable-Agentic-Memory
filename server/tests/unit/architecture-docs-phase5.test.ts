@@ -58,6 +58,15 @@ describe('ARCHITECTURE.md — Phase 5 connectors and external sidecars', () => {
       /offline-reconnect\/\s+# EXTERNAL host-recovery sidecar \(not Katra's skill system\)/,
     );
   });
+
+  it('places the vault capability and drivers in services/integration/vault and keeps kernel/vault primitives', () => {
+    expect(ARCHITECTURE).toContain('services/integration/vault/capability.ts');
+    expect(ARCHITECTURE).toContain('services/integration/vault/drivers/');
+    expect(ARCHITECTURE).toContain(
+      'kernel/vault/` keeps only the dependency-free vault primitives',
+    );
+    expect(ARCHITECTURE).not.toContain('kernel/vault/drivers/');
+  });
 });
 
 describe('architecture-docs-phase5 — tool-count mentions keep the swept shapes exact', () => {
@@ -82,10 +91,18 @@ describe('architecture-docs-phase5 — the repo tree facts stated are real', () 
     const present = [
       repo('server/src/services/integration/agmt-affect-client.ts'),
       repo('server/src/services/integration/connector-registry.ts'),
+      repo('server/src/services/integration/vault/capability.ts'),
+      repo('server/src/services/integration/vault/drivers/index.ts'),
+      repo('server/src/services/integration/vault/drivers/agentmail.ts'),
       repo('server/src/services/memory/entity-resolver.ts'),
       repo('server/src/services/memory/knowledge-graph-factory.ts'),
       repo('server/src/services/memory/compaction-queue-service.ts'),
       repo('server/src/services/orchestration/graph-routes-service.ts'),
+      repo('server/src/kernel/vault/store.ts'),
+      repo('server/src/kernel/vault/crypto.ts'),
+      repo('server/src/kernel/vault/denylist.ts'),
+      repo('server/src/kernel/vault/auth.ts'),
+      repo('server/src/kernel/vault/totp.ts'),
       repo('integrations/offline-reconnect'),
       repo('server/src/skills'),
     ];
@@ -96,6 +113,15 @@ describe('architecture-docs-phase5 — the repo tree facts stated are real', () 
     const gone = [
       repo('server/src/services/integration/entity-resolver.ts'),
       repo('server/src/services/integration/personality-config-service.ts'),
+    ];
+    for (const path of gone) expect(existsSync(path), path).toBe(false);
+  });
+
+  it('the vault capability and drivers are gone from kernel/vault', () => {
+    const gone = [
+      repo('server/src/kernel/vault/capability.ts'),
+      repo('server/src/kernel/vault/drivers/index.ts'),
+      repo('server/src/kernel/vault/drivers/agentmail.ts'),
     ];
     for (const path of gone) expect(existsSync(path), path).toBe(false);
   });

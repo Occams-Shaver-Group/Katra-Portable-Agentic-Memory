@@ -1,6 +1,10 @@
 /**
  * Katra Vault — capability layer (F7)
  *
+ * Integrations-owned (F5.4): this external-connector capability layer lives in
+ * `services/integration/vault/`; the dependency-free vault primitives stay in
+ * `kernel/vault/` (`store.ts`, `crypto.ts`, `denylist.ts`, `auth.ts`, `totp.ts`).
+ *
  * The ONLY way a secret is ever *used*: an approval-gated, server-side HTTP
  * capability (`vaultHttp`) that opens a secret under the caller's RBAC scope
  * (F2 `openSecretValue`), injects it into ONE outbound request as a single
@@ -59,10 +63,10 @@
  * system.
  */
 
-import type { CallerIdentity } from '../auth/caller-identity.js';
-import { get_database } from '../auth/db-provider.js';
+import type { CallerIdentity } from '../../../kernel/auth/caller-identity.js';
+import { get_database } from '../../../kernel/auth/db-provider.js';
 import { lookup } from 'node:dns/promises';
-import { createVaultStore, type VaultStore, type SecretMeta } from './store.js';
+import { createVaultStore, type VaultStore, type SecretMeta } from '../../../kernel/vault/store.js';
 
 // ── Public types (contract F7 exact interfaces) ──────────────────────────
 

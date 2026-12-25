@@ -6,8 +6,8 @@
  * module registers itself on import), so the registry is the boot-time
  * registration point for secret-service drivers.
  */
-import '../../kernel/vault/drivers/agentmail.js';
-import { getDriver, listRegisteredDrivers } from '../../kernel/vault/drivers/index.js';
+import './vault/drivers/agentmail.js';
+import { getDriver, listRegisteredDrivers } from './vault/drivers/index.js';
 import { affectLaneStats, agmtAffectConfig } from './agmt-affect-client.js';
 import type { AgmtAffectConfig } from './agmt-affect-client.js';
 
