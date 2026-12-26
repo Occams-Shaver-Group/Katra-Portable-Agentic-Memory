@@ -36,6 +36,8 @@ export interface LeaderLeaseOptions {
   ttlSeconds?: number;
   /** Renewal tick in milliseconds. Default Math.max(1000, Math.floor((ttlSeconds * 1000) / 3)). */
   renewalMs?: number;
+  /** Standby re-acquire tick in milliseconds. Default Math.max(1000, Math.min(15000, Math.floor((ttlSeconds * 1000) / 3))). */
+  retryMs?: number;
 }
 
 export interface LeaderLeaseStatus {
@@ -59,6 +61,7 @@ interface LeaderLeaseState {
   token: string | null;
   ttlSeconds: number;
   renewalTimer: NodeJS.Timeout | null;
+  retryTimer: NodeJS.Timeout | null;
 }
 
 const loops = new Map<string, LoopEntry>();
@@ -73,6 +76,7 @@ const leaderState: LeaderLeaseState = {
   token: null,
   ttlSeconds: DEFAULT_LEASE_TTL_SECONDS,
   renewalTimer: null,
+  retryTimer: null,
 };
 
 function schedulersDisabled(): boolean {
@@ -95,6 +99,32 @@ function clearRenewalTimer(): void {
     clearInterval(leaderState.renewalTimer);
     leaderState.renewalTimer = null;
   }
+}
+
+function clearRetryTimer(): void {
+  if (leaderState.retryTimer) {
+    clearInterval(leaderState.retryTimer);
+    leaderState.retryTimer = null;
+  }
+}
+
+/**
+ * A replica that does not hold the lease (another replica leads, or Redis was
+ * unavailable at start) re-attempts the acquire on this tick, so a standby
+ * takes over after the leader dies and its lease expires — no process restart
+ * needed. Cleared when the lease is acquired, on stop and on clear.
+ */
+function armRetry(leaderLease: LeaderLeaseOptions, ttlSeconds: number): void {
+  if (leaderState.retryTimer) return;
+  const intervalMs =
+    leaderLease.retryMs ??
+    Math.max(1000, Math.min(15000, Math.floor((ttlSeconds * 1000) / 3)));
+  leaderState.retryTimer = setInterval(() => {
+    if (leaderState.held) return;
+    void startRegisteredLoops({ leaderLease }).catch(() => {
+      /* acquire failures are recorded in status; never throw from a timer */
+    });
+  }, intervalMs);
 }
 
 function armRenewal(
@@ -225,9 +255,11 @@ export async function startRegisteredLoops(opts?: {
     leaderState.key = leaderLease.key;
     leaderState.held = false;
     leaderState.reason = lease.reason;
+    armRetry(leaderLease, ttlSeconds);
     return getLoopStatus();
   }
 
+  clearRetryTimer();
   leaderState.configured = true;
   leaderState.key = leaderLease.key;
   leaderState.held = true;
@@ -248,6 +280,7 @@ export async function startRegisteredLoops(opts?: {
  */
 export async function stopRegisteredLoops(): Promise<void> {
   clearRenewalTimer();
+  clearRetryTimer();
   const token = leaderState.token;
   const key = leaderState.key;
   leaderState.token = null;
@@ -275,6 +308,7 @@ export function getLoopStatus(): Record<string, boolean> {
 /** Clear all registered loops, their state, and any leader-lease state (tests). */
 export function clearRegisteredLoops(): void {
   clearRenewalTimer();
+  clearRetryTimer();
   leaderState.configured = false;
   leaderState.key = null;
   leaderState.held = false;
