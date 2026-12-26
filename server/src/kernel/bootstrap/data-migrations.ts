@@ -9,7 +9,7 @@
  *
  * Kernel-owned and dependency-free: imports only the mongodb `Db` type.
  */
-import type { Db } from 'mongodb';
+import { BSON, type Db } from 'mongodb';
 
 export const DATA_MIGRATIONS_COLLECTION = 'data_migrations';
 export const MIGRATION_SNAPSHOTS_COLLECTION = 'migration_snapshots';
@@ -89,7 +89,12 @@ function makeSnapshot(
 ): DataMigrationContext['snapshot'] {
   return async (collection: string, doc: Record<string, any>): Promise<void> => {
     if (dryRun) return;
-    const snapshotId = `${migrationId}:${collection}:${String(doc._id)}`;
+    const rawId = doc._id as any;
+    const idText =
+      rawId && typeof rawId === 'object' && typeof rawId.toHexString === 'function'
+        ? rawId.toHexString()
+        : String(rawId);
+    const snapshotId = `${migrationId}:${collection}:${idText}`;
     const snapshots = db.collection(MIGRATION_SNAPSHOTS_COLLECTION);
     const existing = await snapshots.findOne({ _id: snapshotId } as any);
     if (existing) return;
@@ -98,7 +103,12 @@ function makeSnapshot(
       migration_id: migrationId,
       collection,
       doc_id: doc._id,
-      doc: structuredClone(doc),
+      // EJSON round-trip keeps BSON types (ObjectId, Date, Decimal128, …) intact.
+      // structuredClone detaches ObjectId from its prototype, which would store
+      // the snapshot doc with a plain-object _id, corrupt the document when the
+      // snapshot is restored, and collapse every ObjectId snapshot id to
+      // '[object Object]' on a re-apply after a reverse.
+      doc: BSON.EJSON.parse(BSON.EJSON.stringify(doc)),
       captured_at: now,
     } as any);
   };

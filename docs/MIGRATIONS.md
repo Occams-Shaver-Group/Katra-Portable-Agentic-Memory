@@ -83,7 +83,7 @@ no data changes, no ledger row, no snapshot.
 
 ```js
 // dry-run-migrations.mjs — run from server/: node dry-run-migrations.mjs
-import { connect_to_mongodb, get_database } from './build/kernel/platform/connection.js';
+import { MongoClient } from 'mongodb';
 import { runRegisteredDataMigrations } from './build/kernel/bootstrap/data-migrations.js';
 import { registerKnowledgeGraphDataMigration } from './build/services/memory/knowledge-graph-migration.js';
 import { registerScopeDataMigration } from './build/services/memory/scope-data-migration.js';
@@ -95,8 +95,13 @@ registerScopeDataMigration();
 registerLegacyMissionDataMigration();
 registerSalienceDataMigration();
 
-await connect_to_mongodb();
-const db = get_database();
+// Connect with a plain MongoClient — do NOT call connect_to_mongodb():
+// it runs runDatabaseMigrations on connect (index bootstrap + every registered
+// data migration, without dryRun), which would APPLY the migrations instead of
+// previewing them.
+const client = new MongoClient(process.env.MONGODB_URI);
+await client.connect();
+const db = client.db(process.env.DATABASE_NAME || 'katra');
 
 const result = await runRegisteredDataMigrations(db, {
   dryRun: true,
@@ -104,14 +109,16 @@ const result = await runRegisteredDataMigrations(db, {
   only: ['knowledge-graph-backfill'],
 });
 console.log(JSON.stringify(result, null, 2));
+await client.close();
 process.exit(0);
 ```
 
-`runDatabaseMigrations` (`build/kernel/bootstrap/migrations.js`) is the real boot
-runner and applies registered migrations without `dryRun` after index providers
-and scope defaults — do not use it as a preview. To apply for real, rerun the
-same script without `dryRun` (and without `only` to apply all pending
-migrations), or restart the server with `KATRA_DISABLE_DATA_MIGRATIONS` unset.
+`runDatabaseMigrations` (`build/kernel/bootstrap/migrations.js`) — and
+`connect_to_mongodb()`, which calls it — is the real boot runner and applies
+registered migrations without `dryRun` after index providers and scope defaults;
+do not use it as a preview. To apply for real, rerun the same script without
+`dryRun` (and without `only` to apply all pending migrations), or restart the
+server with `KATRA_DISABLE_DATA_MIGRATIONS` unset.
 
 ## 4. Rollback (reverse) steps
 
