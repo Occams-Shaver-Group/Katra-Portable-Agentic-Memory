@@ -827,7 +827,7 @@
         "flags": [
           {
             "artefact": "creative_batons",
-            "id": "cbaton_0b686c762200b0417b1c38bfe08b7064",
+            "id": "cbaton_abf2de92357a6486fd916b7b42403a11",
             "field": "candidate_portfolio[0].hypothesis",
             "reason": "marker_reproduced",
             "marker_sha256": "d25646217e70660cc503824e728becef",
@@ -836,7 +836,7 @@
           },
           {
             "artefact": "creative_batons",
-            "id": "cbaton_0b686c762200b0417b1c38bfe08b7064",
+            "id": "cbaton_abf2de92357a6486fd916b7b42403a11",
             "field": "candidate_portfolio[0].mechanism",
             "reason": "marker_reproduced",
             "marker_sha256": "0d1a638ecc9e33fcf3744faa7a79eb7b",
