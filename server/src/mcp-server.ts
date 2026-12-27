@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { basename, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -185,7 +186,7 @@ import { extractFile } from './services/code-graph/codebase-extractor.js';
 import { CodeGraphSync } from './services/code-graph/code-graph-sync.js';
 import { resolveCrossFileCalls } from './services/code-graph/cross-file-resolver.js';
 import { ManifestStore } from './services/code-graph/manifest-store.js';
-import { ScanCodebaseInput, SyncCodeGraphInput, CodeGraphStatusInput, resolveAllowedCodeGraphRoot } from './services/code-graph/tool-schemas.js';
+import { ScanCodebaseInput, SyncCodeGraphInput, CodeGraphStatusInput, resolveAllowedCodeGraphRoot, getAllowedCodeGraphRoots } from './services/code-graph/tool-schemas.js';
 import { escape_regex } from './utils/regex-escape.js';
 import type { FileExtraction, FileState } from './services/code-graph/types.js';
 import { createVaultStore, type VaultStore } from './services/vault/store.js';
@@ -2070,18 +2071,44 @@ async function handleTriggerReflection(args: unknown): Promise<TextContent[]> {
 
 // ── Native Code Graph handlers ────────────────────────────────────
 
+/**
+ * Human-readable label for a resolved code-graph root that never discloses
+ * host filesystem layout: relative to its configured allow-list root when
+ * possible, otherwise just the final path segment.
+ */
+export function codeGraphRootLabel(root: string): string {
+  const resolvedRoot = resolvePath(root);
+  for (const allowed of getAllowedCodeGraphRoots()) {
+    const rel = relative(resolvePath(allowed), resolvedRoot);
+    if (rel === '') return '.';
+    if (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
+      return rel;
+    }
+  }
+  return basename(resolvedRoot);
+}
+
+function requireTrustedCodeGraphCaller(): void {
+  const caller = getCaller();
+  // Operator-only: untrusted callers are rejected BEFORE any parsing or
+  // scanning — error text is exactly 'operator only'.
+  if (!caller.trusted) throw new Error('operator only');
+}
+
 export async function handleScanCodebase(args: unknown): Promise<TextContent[]> {
+  requireTrustedCodeGraphCaller();
   const input = ScanCodebaseInput.parse(args);
   if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
   const db = get_database();
   const root = await resolveAllowedCodeGraphRoot(input.root);
+  const rootLabel = codeGraphRootLabel(root);
 
   const files = await scanCodebase(root, { followSymlinks: input.followSymlinks });
   const prev = await new ManifestStore(db).loadManifest(root);
   const changes = classifyChanges(prev, files);
 
   const lines: string[] = [
-    `## Codebase Scan: ${root}`,
+    `## Codebase Scan: ${rootLabel}`,
     '',
     `**Total files:** ${changes.total}`,
     `**Added:** ${changes.added.length}`,
@@ -2102,11 +2129,13 @@ export async function handleScanCodebase(args: unknown): Promise<TextContent[]> 
 }
 
 export async function handleSyncCodeGraph(args: unknown): Promise<TextContent[]> {
+  requireTrustedCodeGraphCaller();
   const input = SyncCodeGraphInput.parse(args);
   try {
     if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
     const db = get_database();
     const root = await resolveAllowedCodeGraphRoot(input.root);
+    const rootLabel = codeGraphRootLabel(root);
 
     const files = await scanCodebase(root);
     const store = new ManifestStore(db);
@@ -2145,7 +2174,7 @@ export async function handleSyncCodeGraph(args: unknown): Promise<TextContent[]>
 
     const failed = [...new Set([...result.failed, ...failures])].sort();
     const lines: string[] = [
-      `## Code Graph Sync: ${result.root}`,
+      `## Code Graph Sync: ${rootLabel}`,
       '',
       `**Scanned:** ${result.scanned}`,
       `**Added:** ${result.added} | **Modified:** ${result.modified} | **Deleted:** ${result.deleted} | **Unchanged:** ${result.unchanged}`,
@@ -2170,12 +2199,14 @@ export async function handleSyncCodeGraph(args: unknown): Promise<TextContent[]>
 }
 
 export async function handleCodeGraphStatus(args: unknown): Promise<TextContent[]> {
+  requireTrustedCodeGraphCaller();
   const input = CodeGraphStatusInput.parse(args);
   if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
   const root = await resolveAllowedCodeGraphRoot(input.root);
+  const rootLabel = codeGraphRootLabel(root);
   const status = await new CodeGraphSync(get_database()).status(root);
   const lines = [
-    `## Code Graph Status: ${root}`,
+    `## Code Graph Status: ${rootLabel}`,
     `**Nodes:** ${status.nodeCount}`,
     `**Edges:** ${status.edgeCount}`,
     `**Last sync:** ${status.lastSyncAt ? new Date(status.lastSyncAt).toISOString() : 'never synced'}`,
@@ -2435,23 +2466,49 @@ async function createMCPServer() {
   );
 }
 
-function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
-  // Explicit per-transport caller resolver: every handler (tools, resources,
-  // prompts) wraps invocation in runWithCaller with this identity so identity
-  // never depends solely on AsyncLocalStorage surviving an async boundary.
-  const resolveHandlerCaller = (): CallerIdentity => (getIdentity ? getIdentity() : getCaller());
+/**
+ * Costly or mutating tools that require a trusted caller (operator). Untrusted
+ * client-key identities must not trigger LLM pipelines, filesystem scans or
+ * shared-graph writes; the dispatcher refuses them before touching a handler.
+ */
+export const TRUSTED_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'trigger_reflection',
+  'summarize_time_blocks',
+  'run_operational_distillation',
+  'decompose_goal',
+  'scan_codebase',
+  'sync_code_graph',
+  'detect_patterns',
+  'refine_skill',
+  'configure_llm',
+]);
+
+export function registerHandlers(server: Server) {
+  // Every handler (tools, resources, prompts) wraps invocation in
+  // runWithCaller with the per-request AsyncLocalStorage caller. There is no
+  // transport-level identity slot: a shared transport is never allowed to
+  // carry or overwrite another request's identity.
+  const resolveHandlerCaller = (): CallerIdentity => getCaller();
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // F1: wrap each tool invocation in runWithCaller so the caller identity
     // (resolved from loopback / the presented key) is visible to every
-    // handler. The HTTP layer runs the request inside runWithCaller already;
-    // the getIdentity() fallback pins the transport to the identity resolved
-    // for its current request even if an async boundary breaks propagation.
+    // handler. The HTTP layer runs each request inside runWithCaller with the
+    // identity derived from that request's own key.
     const caller = resolveHandlerCaller();
     return runWithCaller(caller, async () => {
       const { name, arguments: rawArgs } = request.params;
+      if (TRUSTED_ONLY_TOOLS.has(name) && !caller.trusted) {
+        return {
+          content: [{
+            type: 'text',
+            text: '❌ Not authorized: this operation requires a trusted caller (operator).',
+          }],
+          isError: true,
+        };
+      }
       // SECURITY: pin user_id to the caller-bound identity for all tools.
       // Untrusted callers' supplied user_id is ignored (IDOR boundary);
       // trusted callers (loopback / admin key) may act for a named user.
@@ -2929,6 +2986,230 @@ const MCP_TRANSPORT_REAP_INTERVAL_MS = 60 * 1000;
 interface TransportRegistryEntry<T extends { close?: () => unknown } = StreamableHTTPServerTransport> {
   transport: T;
   lastActivity: number;
+  /** Resolved caller user_id that created this session. */
+  ownerUserId: string;
+}
+
+/**
+ * Bind a session to its creator: a request reusing an mcp-session-id from a
+ * different resolved caller is rejected with 403 rather than served.
+ */
+export function checkMcpSessionOwner(
+  entry: Pick<TransportRegistryEntry, 'ownerUserId'> | undefined,
+  caller: Pick<CallerIdentity, 'user_id'>,
+): { ok: true } | { ok: false; status: 403; error: string } {
+  if (!entry) return { ok: true };
+  if (entry.ownerUserId === caller.user_id) return { ok: true };
+  return {
+    ok: false,
+    status: 403,
+    error: 'Forbidden: MCP session belongs to a different caller',
+  };
+}
+
+// ── MCP rate limiting ──────────────────────────────────────────────
+// Per-caller in-memory sliding-window limiter for `/mcp` POSTs: a general
+// request cap plus a tighter cap for expensive tools parsed from the
+// JSON-RPC `tools/call` body. State is pruned on every check and by the
+// periodic reaper, and bounded by a max-entry cap so it cannot grow forever.
+
+export const MCP_RATE_LIMIT_GENERAL_MAX = 120;
+export const MCP_RATE_LIMIT_GENERAL_WINDOW_MS = 60_000;
+export const MCP_RATE_LIMIT_EXPENSIVE_MAX = 5;
+export const MCP_RATE_LIMIT_EXPENSIVE_WINDOW_MS = 60_000;
+export const MCP_RATE_LIMIT_MAX_ENTRIES = 4096;
+
+/** Expensive tools get the tighter bucket (LLM pipelines / filesystem scans). */
+export const MCP_EXPENSIVE_TOOLS: ReadonlySet<string> = new Set([
+  'trigger_reflection',
+  'summarize_time_blocks',
+  'run_operational_distillation',
+  'decompose_goal',
+  'scan_codebase',
+  'sync_code_graph',
+  'refine_skill',
+]);
+
+export interface McpRateLimitResult {
+  allowed: boolean;
+  retryAfterSec: number;
+  scope?: 'general' | 'expensive';
+}
+
+export interface McpRateLimiterOptions {
+  generalMax?: number;
+  generalWindowMs?: number;
+  expensiveMax?: number;
+  expensiveWindowMs?: number;
+  maxEntries?: number;
+}
+
+interface McpRateLimitEntry {
+  general: number[];
+  expensive: number[];
+  lastSeen: number;
+}
+
+export class McpRateLimiter {
+  private readonly entries = new Map<string, McpRateLimitEntry>();
+  private readonly generalMax: number;
+  private readonly generalWindowMs: number;
+  private readonly expensiveMax: number;
+  private readonly expensiveWindowMs: number;
+  private readonly maxEntries: number;
+
+  constructor(options: McpRateLimiterOptions = {}) {
+    this.generalMax = options.generalMax ?? MCP_RATE_LIMIT_GENERAL_MAX;
+    this.generalWindowMs = options.generalWindowMs ?? MCP_RATE_LIMIT_GENERAL_WINDOW_MS;
+    this.expensiveMax = options.expensiveMax ?? MCP_RATE_LIMIT_EXPENSIVE_MAX;
+    this.expensiveWindowMs = options.expensiveWindowMs ?? MCP_RATE_LIMIT_EXPENSIVE_WINDOW_MS;
+    this.maxEntries = Math.max(1, options.maxEntries ?? MCP_RATE_LIMIT_MAX_ENTRIES);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /**
+   * Evict idle entries (older than the longest window) and then the oldest
+   * entries until the size cap is met. Returns the evicted caller keys.
+   */
+  prune(now: number = Date.now(), maxEntries: number = this.maxEntries): string[] {
+    const evicted: string[] = [];
+    const maxWindowMs = Math.max(this.generalWindowMs, this.expensiveWindowMs);
+    for (const [key, entry] of this.entries) {
+      if (now - entry.lastSeen > maxWindowMs) {
+        this.entries.delete(key);
+        evicted.push(key);
+      }
+    }
+    if (this.entries.size > maxEntries) {
+      const oldestFirst = [...this.entries.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen);
+      for (const [key] of oldestFirst) {
+        if (this.entries.size <= maxEntries) break;
+        this.entries.delete(key);
+        evicted.push(key);
+      }
+    }
+    return evicted;
+  }
+
+  reset(): void {
+    this.entries.clear();
+  }
+
+  check(
+    key: string,
+    toolNames: readonly string[] = [],
+    now: number = Date.now(),
+  ): McpRateLimitResult {
+    this.prune(now);
+    if (!this.entries.has(key) && this.entries.size >= this.maxEntries) {
+      this.prune(now, this.maxEntries - 1);
+    }
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = { general: [], expensive: [], lastSeen: now };
+      this.entries.set(key, entry);
+    }
+    entry.lastSeen = now;
+    entry.general = entry.general.filter((t) => now - t < this.generalWindowMs);
+    entry.expensive = entry.expensive.filter((t) => now - t < this.expensiveWindowMs);
+
+    const isExpensive = toolNames.some((name) => MCP_EXPENSIVE_TOOLS.has(name));
+    const generalDenied = entry.general.length + 1 > this.generalMax;
+    const expensiveDenied = isExpensive && entry.expensive.length + 1 > this.expensiveMax;
+    if (generalDenied || expensiveDenied) {
+      const scope: 'general' | 'expensive' = expensiveDenied ? 'expensive' : 'general';
+      const bucket = scope === 'expensive' ? entry.expensive : entry.general;
+      const windowMs = scope === 'expensive' ? this.expensiveWindowMs : this.generalWindowMs;
+      const oldest = bucket.length > 0 ? Math.min(...bucket) : now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      return { allowed: false, retryAfterSec, scope };
+    }
+
+    entry.general.push(now);
+    if (isExpensive) entry.expensive.push(now);
+    return { allowed: true, retryAfterSec: 0 };
+  }
+}
+
+export const mcpRateLimiter = new McpRateLimiter();
+
+/** Stable per-caller limiter key: hashed API key, caller user_id, or loopback. */
+export function mcpRateLimitKey(
+  req: Pick<IncomingMessage, 'headers' | 'socket'>,
+  caller?: CallerIdentity | null,
+): string {
+  const token = extractPresentedKey(req.headers as Record<string, string | string[] | undefined>);
+  if (token) return `key:${hashApiKey(token).slice(0, 16)}`;
+  if (caller?.user_id) return `user:${caller.user_id}`;
+  const remote = req.socket?.remoteAddress;
+  return `loopback:${remote ?? 'local'}`;
+}
+
+/** Collect every JSON-RPC `tools/call` tool name from a single or batch body. */
+export function extractMcpToolCallNames(body: unknown): string[] {
+  const messages = Array.isArray(body) ? body : [body];
+  const names: string[] = [];
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue;
+    const msg = message as { method?: unknown; params?: { name?: unknown } };
+    if (msg.method === 'tools/call' && typeof msg.params?.name === 'string') {
+      names.push(msg.params.name);
+    }
+  }
+  return names;
+}
+
+function extractJsonRpcId(body: unknown): unknown {
+  const messages = Array.isArray(body) ? body : [body];
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue;
+    const msg = message as { id?: unknown };
+    if (msg.id !== undefined) return msg.id;
+  }
+  return null;
+}
+
+export interface McpRateLimitDecision {
+  allowed: boolean;
+  retryAfterSec?: number;
+  body?: {
+    jsonrpc: '2.0';
+    error: { code: number; message: string };
+    id: unknown;
+  };
+}
+
+/**
+ * Evaluate the `/mcp` POST rate limit for a parsed JSON-RPC body. Exported so
+ * the HTTP wiring can be tested without binding a socket.
+ */
+export function evaluateMcpRateLimit(
+  body: unknown,
+  req: Pick<IncomingMessage, 'headers' | 'socket'>,
+  caller: CallerIdentity | null | undefined,
+  now: number = Date.now(),
+  limiter: McpRateLimiter = mcpRateLimiter,
+): McpRateLimitDecision {
+  const toolNames = extractMcpToolCallNames(body);
+  const result = limiter.check(mcpRateLimitKey(req, caller), toolNames, now);
+  if (result.allowed) return { allowed: true };
+  return {
+    allowed: false,
+    retryAfterSec: result.retryAfterSec,
+    body: {
+      jsonrpc: '2.0',
+      error: {
+        code: -32029,
+        message: result.scope === 'expensive'
+          ? 'Too many requests for expensive tool'
+          : 'Too many requests',
+      },
+      id: extractJsonRpcId(body),
+    },
+  };
 }
 
 /**
@@ -2972,8 +3253,6 @@ export function pruneTransportRegistry<T extends { close?: () => unknown }>(
 }
 
 const transports = new Map<string, TransportRegistryEntry>();
-/** Per-transport caller identity for the request currently being handled. */
-const transportCallerIdentities = new WeakMap<object, CallerIdentity>();
 let transportReaper: ReturnType<typeof setInterval> | null = null;
 
 async function startHTTPServer(): Promise<void> {
@@ -3047,13 +3326,31 @@ async function startHTTPServer(): Promise<void> {
       // Opportunistic reaper on every request as well as the interval timer:
       // an idle session is never served after its TTL.
       pruneTransportRegistry(transports, Date.now());
+      const requestCaller = callerIdentity ?? getCaller();
       const sessionId = req.headers['mcp-session-id'] as string | undefined;
       let transport: StreamableHTTPServerTransport | undefined;
       let body: unknown = undefined;
-      if (req.method === 'POST') body = await readRequestBody(req);
+      if (req.method === 'POST') {
+        body = await readRequestBody(req);
+        const limited = evaluateMcpRateLimit(body, req, requestCaller);
+        if (!limited.allowed) {
+          res.writeHead(429, {
+            'Content-Type': 'application/json',
+            'Retry-After': String(limited.retryAfterSec ?? 1),
+          });
+          res.end(JSON.stringify(limited.body));
+          return;
+        }
+      }
       if (sessionId) {
         const entry = transports.get(sessionId);
         if (entry) {
+          const ownership = checkMcpSessionOwner(entry, requestCaller);
+          if (!ownership.ok) {
+            res.writeHead(ownership.status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: ownership.error }));
+            return;
+          }
           entry.lastActivity = Date.now();
           transport = entry.transport;
         }
@@ -3104,10 +3401,9 @@ async function startHTTPServer(): Promise<void> {
           // Create a new Server instance per transport — the SDK's Server class
           // only allows one transport connection at a time.
           createdServer = await createMCPServer();
-          // F1: the CallTool handler reads the caller via this getter so the
-          // invocation is attributed correctly even if the SDK's transport
-          // crosses an async-context boundary.
-          registerHandlers(createdServer, () => transportCallerIdentities.get(transport!) ?? getCaller());
+          // F1: the handler reads the per-request AsyncLocalStorage caller
+          // (runWithCaller wraps each request with its own key's identity).
+          registerHandlers(createdServer);
           await createdServer.connect(transport);
           transport.onclose = () => {
             const closedId = transport!.sessionId;
@@ -3116,9 +3412,6 @@ async function startHTTPServer(): Promise<void> {
           // Store after handleRequest — sessionId is still undefined here and
           // is assigned during the initialize request.
         }
-
-        // F1: pin this transport to the caller identity of the current request.
-        transportCallerIdentities.set(transport, callerIdentity ?? getCaller());
 
         if (req.method === 'GET') {
           // The SDK's StreamableHTTPServerTransport has a bug in the Node.js
@@ -3152,7 +3445,11 @@ async function startHTTPServer(): Promise<void> {
             existing.lastActivity = Date.now();
             existing.transport = transport;
           } else {
-            transports.set(transport.sessionId, { transport, lastActivity: Date.now() });
+            transports.set(transport.sessionId, {
+              transport,
+              lastActivity: Date.now(),
+              ownerUserId: requestCaller.user_id,
+            });
             pruneTransportRegistry(transports, Date.now(), { maxEntries: MAX_MCP_TRANSPORTS });
           }
           retained = true;
@@ -3183,6 +3480,7 @@ async function startHTTPServer(): Promise<void> {
   if (!transportReaper) {
     transportReaper = setInterval(() => {
       pruneTransportRegistry(transports, Date.now());
+      mcpRateLimiter.prune(Date.now());
     }, MCP_TRANSPORT_REAP_INTERVAL_MS);
     transportReaper.unref?.();
   }

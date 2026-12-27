@@ -315,6 +315,7 @@ describe('recordFailureSignature — persisted, bounded, and hostile-safe', () =
       signature: 'no_candidate_above_floor',
       seedId: 'seed_x',
       operator: 'causal_reversal',
+      caller: OWNER,
     });
     expect(first.recorded).toBe(true);
     expect(first.row?.count).toBe(1);
@@ -324,6 +325,7 @@ describe('recordFailureSignature — persisted, bounded, and hostile-safe', () =
       signature: 'no_candidate_above_floor',
       seedId: 'seed_x',
       operator: 'causal_reversal',
+      caller: OWNER,
     });
     expect(second.row?.count).toBe(2);
     expect(db.collection('idea_failure_signatures').docs).toHaveLength(1);
@@ -336,6 +338,7 @@ describe('recordFailureSignature — persisted, bounded, and hostile-safe', () =
         signature: `signature_${index}`,
         seedId: `seed_${index}`,
         operator: 'assumption_inversion',
+        caller: OWNER,
       });
     }
     const rows = db.collection('idea_failure_signatures').docs as Array<Record<string, any>>;
@@ -352,6 +355,7 @@ describe('recordFailureSignature — persisted, bounded, and hostile-safe', () =
       userId: OPERATOR_USER,
       missionId: SCENARIO_MISSION,
       signature: `x${'y'.repeat(200)}`,
+      caller: OWNER,
     });
     expect(tooLong.recorded).toBe(false);
     expect(tooLong.code).toBe('signature_too_long');
@@ -360,6 +364,7 @@ describe('recordFailureSignature — persisted, bounded, and hostile-safe', () =
       userId: OPERATOR_USER,
       missionId: SCENARIO_MISSION,
       signature: '!!!',
+      caller: OWNER,
     });
     expect(empty.recorded).toBe(false);
     expect(empty.code).toBe('invalid_args');
@@ -377,8 +382,23 @@ describe('recordFailureSignature — persisted, bounded, and hostile-safe', () =
       userId: '',
       missionId: SCENARIO_MISSION,
       signature: 'ok_slug',
+      caller: OWNER,
     });
     expect(missing.code).toBe('invalid_args');
+    expect(db.collection('idea_failure_signatures').docs).toHaveLength(0);
+  });
+
+  it('fails closed when caller is omitted — no signature is written for any identity', async () => {
+    await seedMission(db, { missionId: SCENARIO_MISSION, ownerId: OPERATOR_USER });
+    const omitted = await recordFailureSignature(db.asDb(), {
+      userId: OPERATOR_USER,
+      missionId: SCENARIO_MISSION,
+      signature: 'ok_slug',
+    } as any);
+    expect(omitted.recorded).toBe(false);
+    expect(omitted.code).toBe('untrusted_caller');
+    expect(omitted.reason).toContain('(none)');
+    expect(omitted.rows).toBe(0);
     expect(db.collection('idea_failure_signatures').docs).toHaveLength(0);
   });
 });
@@ -393,6 +413,7 @@ describe('loadOperatorPriors — the bounded Learn input', () => {
         signature: `failure_${index}`,
         seedId: `seed_${index}`,
         operator: 'causal_reversal',
+        caller: OWNER,
       });
     }
     // Two useful outcomes (the trigger-telemetry rows the outcome channel writes).
@@ -540,6 +561,7 @@ describe('the priors reach the operator PLAN (the brief’s Learn step)', () => 
         signature: `unnecessary_cost_counterfactual_world_${index}`,
         seedId: `seed_${index}`,
         operator: 'counterfactual_world',
+        caller: OWNER,
       });
     }
     const cycle = await runCycle(db.asDb(), {

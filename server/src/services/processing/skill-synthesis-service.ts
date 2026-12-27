@@ -20,6 +20,150 @@ const ALLOWED_SKILL_CATEGORIES: readonly SkillCategory[] = [
 ];
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+const MAX_SKILL_MARKDOWN_LENGTH = 32_000;
+const MAX_SKILL_LINE_LENGTH = 1_000;
+const MAX_SKILL_LINES = 500;
+
+/**
+ * Content gate for LLM-authored SKILL.md bodies. A skill body is injected
+ * into agent prompts and treated as executable instructions, so generated
+ * text must not carry URLs, shell/exfiltration commands, credential/path
+ * markers or instruction-hijack phrases (stored prompt injection).
+ */
+const UNSAFE_SKILL_CONTENT_PATTERNS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
+  // URLs and markdown links
+  { label: 'URL', pattern: /\b(?:https?|ftp|file):\/\//i },
+  { label: 'URL', pattern: /\bwww\.[a-z0-9-]+\.[a-z]{2,}/i },
+  { label: 'markdown link', pattern: /\[[^\]]*\]\([^)]*\)/ },
+  // Shell / exfiltration constructs
+  { label: 'shell construct', pattern: /`/ },
+  { label: 'shell construct', pattern: /^\s*#!\s*\//m },
+  { label: 'shell construct', pattern: /\$\(/ },
+  { label: 'shell construct', pattern: /\|\s*(?:sh|bash|zsh|ksh|python[23]?|node|perl)\b/i },
+  { label: 'shell construct', pattern: /\b(?:bash|sh|zsh|ksh|cmd|powershell)\s+-c\b/i },
+  { label: 'shell construct', pattern: /\b(?:curl|wget|netcat|nc|scp|rsync|sftp|telnet)\b/i },
+  { label: 'shell construct', pattern: /\bbase64\s+(?:-d|--decode)\b/i },
+  { label: 'shell construct', pattern: /\b(?:eval|exec|spawn|execSync|spawnSync)\s*\(/ },
+  { label: 'shell construct', pattern: /\brm\s+-rf\b/i },
+  { label: 'shell construct', pattern: /\bchmod\s+[0-7]{3,4}\b/i },
+  { label: 'shell construct', pattern: /\bsudo\b/i },
+  { label: 'shell construct', pattern: /\/dev\/tcp\// },
+  { label: 'shell construct', pattern: /\bchild_process\b/ },
+  // Credential and sensitive-path markers
+  {
+    label: 'credential marker',
+    pattern: /\b(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|passwd|credential|credentials|private[_-]?key)\b/i,
+  },
+  { label: 'credential marker', pattern: /\.ssh\b/i },
+  { label: 'credential marker', pattern: /\.env\b/i },
+  { label: 'credential marker', pattern: /\bid_rsa\b/i },
+  { label: 'credential marker', pattern: /\.aws\/credentials/i },
+  // Sensitive filesystem paths
+  { label: 'path marker', pattern: /\.\.\// },
+  { label: 'path marker', pattern: /(?:^|[^\w])\/(?:etc|root|home|proc|dev)\// },
+  { label: 'path marker', pattern: /~\// },
+  { label: 'path marker', pattern: /\$HOME\b/ },
+  // Instruction hijack phrases
+  {
+    label: 'instruction hijack',
+    pattern: /\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+(?:instructions?|prompts?|rules?)\b/i,
+  },
+  { label: 'instruction hijack', pattern: /\bdisregard\s+(?:all\s+|any\s+)?(?:previous|prior|above)\b/i },
+  { label: 'instruction hijack', pattern: /\bsystem\s+prompt\b/i },
+  { label: 'instruction hijack', pattern: /\byou\s+are\s+now\b/i },
+  { label: 'instruction hijack', pattern: /\b(?:override|replace)\s+(?:the\s+)?(?:previous\s+|system\s+)?instructions?\b/i },
+  { label: 'instruction hijack', pattern: /\bnew\s+instructions?\s*:/i },
+];
+
+/** Reject generated skill content containing unsafe constructs. */
+export function assertSkillContentSafe(content: string): void {
+  if (content.length > MAX_SKILL_MARKDOWN_LENGTH) {
+    throw new Error(`SKILL.md content exceeds maximum length (${MAX_SKILL_MARKDOWN_LENGTH})`);
+  }
+  const lines = content.split('\n');
+  if (lines.length > MAX_SKILL_LINES) {
+    throw new Error(`SKILL.md content has too many lines (max ${MAX_SKILL_LINES})`);
+  }
+  for (const line of lines) {
+    if (line.length > MAX_SKILL_LINE_LENGTH) {
+      throw new Error(`SKILL.md line exceeds maximum length (${MAX_SKILL_LINE_LENGTH})`);
+    }
+  }
+  for (const { label, pattern } of UNSAFE_SKILL_CONTENT_PATTERNS) {
+    if (pattern.test(content)) {
+      throw new Error(`SKILL.md content rejected: disallowed ${label}`);
+    }
+  }
+}
+
+function serializeFrontmatterValue(value: string | number | boolean): string {
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (/^[A-Za-z0-9._-]+$/.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+/**
+ * Deterministically overwrite/add frontmatter fields in validated SKILL.md
+ * content. Used to force server-side status/confidence regardless of what the
+ * LLM emitted.
+ */
+export function enforceSkillFrontmatter(
+  content: string,
+  overrides: Record<string, string | number | boolean>,
+): string {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  if (lines[0]?.trim() !== '---') {
+    throw new Error('SKILL.md must start with YAML frontmatter delimiter ---');
+  }
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) {
+    throw new Error('SKILL.md frontmatter is not closed with ---');
+  }
+
+  const wanted = new Map<string, string | number | boolean>();
+  for (const [key, value] of Object.entries(overrides)) {
+    wanted.set(key.toLowerCase(), value);
+  }
+  const seen = new Set<string>();
+  const fmLines: string[] = ['---'];
+
+  for (let i = 1; i < end; i++) {
+    const line = lines[i];
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/);
+    if (match) {
+      const key = match[1].toLowerCase();
+      if (wanted.has(key)) {
+        if (!seen.has(key)) {
+          fmLines.push(`${key}: ${serializeFrontmatterValue(wanted.get(key)!)}`);
+          seen.add(key);
+        }
+        // Skip list items belonging to an overridden key.
+        while (i + 1 < end && /^\s+-\s+/.test(lines[i + 1])) {
+          i++;
+        }
+        continue;
+      }
+    }
+    fmLines.push(line);
+  }
+
+  for (const [key, value] of wanted) {
+    if (!seen.has(key)) {
+      fmLines.push(`${key}: ${serializeFrontmatterValue(value)}`);
+    }
+  }
+  fmLines.push('---');
+  fmLines.push(...lines.slice(end + 1));
+  return fmLines.join('\n');
+}
+
 /** Collapse untrusted text into a single bounded prompt-safe line. */
 function sanitizePromptField(value: unknown, maxLength = 300): string {
   return String(value ?? '')
@@ -239,6 +383,8 @@ export function validateSkillMarkdown(raw: string, options: SkillValidationOptio
     throw new Error('SKILL.md body must contain a Markdown heading');
   }
 
+  assertSkillContentSafe(content);
+
   return content;
 }
 
@@ -349,8 +495,13 @@ Return ONLY the valid SKILL.md content. No explanations, no markdown outside the
       // Parse the response to extract SKILL.md content
       const extracted = extractSkillContent(response);
 
-      // Validate structure before anything touches disk
-      const skillContent = validateSkillMarkdown(extracted, { name, category });
+      // Validate structure and content before anything touches disk
+      const validatedContent = validateSkillMarkdown(extracted, { name, category });
+      // Force candidate status/confidence server-side regardless of LLM output
+      const skillContent = enforceSkillFrontmatter(validatedContent, {
+        status: 'candidate',
+        confidence: Number(confidence.toFixed(2)),
+      });
 
       // Write to disk (path containment enforced in ensureSkillDir)
       const skillDir = this.ensureSkillDir(name, category);
@@ -455,10 +606,15 @@ Return ONLY the valid SKILL.md content. No explanations, no markdown outside the
       // Ensure the name is correct (the LLM might have changed it)
       skillContent = skillContent.replace(/^name:\s*.*$/m, `name: ${name}`);
 
-      // Validate structure before anything touches disk
+      // Validate structure and content before anything touches disk
       skillContent = validateSkillMarkdown(skillContent, {
         name,
         category: normalizedCategory,
+      });
+      // Force candidate status/confidence server-side regardless of LLM output
+      skillContent = enforceSkillFrontmatter(skillContent, {
+        status: 'candidate',
+        confidence: 0.7,
       });
 
       // Write to disk (path containment enforced in ensureSkillDir)

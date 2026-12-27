@@ -47,6 +47,11 @@ export interface EntityMergeOperation {
   preservedProperties: Record<string, any>;
 }
 
+const MAX_ENTITY_TEXT_LENGTH = 200;
+const MAX_FUZZY_TERMS = 5;
+const MAX_TERM_LENGTH = 100;
+const MAX_CONTEXT_TERMS = 10;
+
 class EntityResolver {
   private memoryManager = MemoryManager.get_instance();
   
@@ -107,9 +112,22 @@ class EntityResolver {
    */
   private async findEntityCandidates(context: EntityResolutionContext): Promise<KnowledgeNode[]> {
     const db = get_database();
-    const entityText = context.entityText.toLowerCase();
-    const escapedText = entityText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const firstToken = entityText.split(/\s+/)[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rawEntityText =
+      typeof context.entityText === 'string' ? context.entityText : '';
+    const entityText = rawEntityText.toLowerCase().slice(0, MAX_ENTITY_TEXT_LENGTH);
+    const escape = (s: string): string =>
+      s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedText = escape(entityText);
+    const terms = Array.from(
+      new Set(
+        entityText
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, MAX_FUZZY_TERMS)
+          .map((term) => escape(term.slice(0, MAX_TERM_LENGTH))),
+      ),
+    ).filter(Boolean);
+    const firstToken = terms[0] || '';
 
     // Scope candidate search to the requesting user to prevent cross-user leaks
     const scopeFilter: any = { 'properties.user_id': context.userId };
@@ -120,12 +138,15 @@ class EntityResolver {
       'properties.name': { $regex: `^${escapedText}$`, $options: 'i' }
     }).toArray();
 
-    // Strategy 2: Fuzzy name matching (word characters separated by any chars)
-    const fuzzyPattern = escapedText.split(/\s+/).join('.*');
-    const fuzzyMatches = await db.collection('knowledge_nodes').find({
-      ...scopeFilter,
-      'properties.name': { $regex: fuzzyPattern, $options: 'i' }
-    }).limit(10).toArray();
+    // Strategy 2: Fuzzy name matching — bounded linear alternation over a
+    // capped token set (never chained `.*` which backtracks super-linearly).
+    const fuzzyPattern = terms.join('|');
+    const fuzzyMatches = fuzzyPattern
+      ? await db.collection('knowledge_nodes').find({
+          ...scopeFilter,
+          'properties.name': { $regex: fuzzyPattern, $options: 'i' }
+        }).limit(10).toArray()
+      : [];
 
     // Strategy 3: Alias matching
     const aliasMatches = await db.collection('knowledge_nodes').find({
@@ -133,12 +154,15 @@ class EntityResolver {
       'properties.aliases': { $elemMatch: { $regex: escapedText, $options: 'i' } }
     }).limit(5).toArray();
 
-    // Strategy 4: Context-based matching
+    // Strategy 4: Context-based matching (bounded term count and length)
     let contextMatches: any[] = [];
-    if (context.contextTerms && context.contextTerms.length > 0) {
-      const contextPattern = context.contextTerms
-        .map((t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        .join('|');
+    const contextPattern = (context.contextTerms || [])
+      .filter((t): t is string => typeof t === 'string')
+      .slice(0, MAX_CONTEXT_TERMS)
+      .map((t) => escape(t.slice(0, MAX_TERM_LENGTH)))
+      .filter(Boolean)
+      .join('|');
+    if (contextPattern) {
       contextMatches = await db.collection('knowledge_nodes').find({
         ...scopeFilter,
         'properties.description': { $regex: contextPattern, $options: 'i' }
@@ -147,7 +171,7 @@ class EntityResolver {
 
     // Strategy 5: Type-based matching
     let typeMatches: any[] = [];
-    if (context.entityType) {
+    if (context.entityType && firstToken) {
       typeMatches = await db.collection('knowledge_nodes').find({
         ...scopeFilter,
         type: context.entityType,

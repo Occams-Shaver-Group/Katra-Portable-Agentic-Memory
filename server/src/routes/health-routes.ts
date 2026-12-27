@@ -7,9 +7,27 @@ import {
   ping_database,
   get_latest_event_probe,
 } from '../kernel/observability/health-service.js';
+import { getCaller } from '../kernel/auth/caller-identity.js';
+import { create_rate_limiter } from '../middleware/rate-limit.js';
+
+const TRUSTED_DIAGNOSTIC_ERROR =
+  'Forbidden: diagnostics require a trusted caller (admin or loopback)';
 
 export const create_diagnostic_routes = (): Hono => {
   const router = new Hono();
+
+  const ingestionTimeoutLimiter = create_rate_limiter({
+    keyPrefix: 'diag_ingestion_timeout',
+    max: 5,
+    windowMs: 60_000,
+    identifyBy: 'apiKey',
+  });
+  const testIngestionLimiter = create_rate_limiter({
+    keyPrefix: 'diag_test_ingestion',
+    max: 5,
+    windowMs: 60_000,
+    identifyBy: 'apiKey',
+  });
 
   /**
    * Health check — no auth required
@@ -21,8 +39,14 @@ export const create_diagnostic_routes = (): Hono => {
 
   /**
    * Quick diagnostic endpoint to check what's causing ingestion timeouts
+   * Trusted callers only; rate-limited because each call probes the DB and
+   * makes outbound connectivity requests.
    */
+  router.use('/ingestion-timeout', ingestionTimeoutLimiter);
   router.get('/ingestion-timeout', async (c) => {
+    if (!getCaller().trusted) {
+      return c.json({ success: false, error: TRUSTED_DIAGNOSTIC_ERROR }, 403);
+    }
     const startTime = Date.now();
 
     try {
@@ -44,14 +68,12 @@ export const create_diagnostic_routes = (): Hono => {
         } else {
           diagnostics.tests.database = {
             status: 'error',
-            error: 'Database ping failed',
             time: Date.now() - dbStart
           };
         }
-      } catch (error) {
+      } catch {
         diagnostics.tests.database = {
           status: 'error',
-          error: error instanceof Error ? error.message : 'Unknown error',
           time: Date.now() - dbStart
         };
       }
@@ -60,22 +82,13 @@ export const create_diagnostic_routes = (): Hono => {
       console.log('🔍 Checking LLM service status...');
       const llmStart = Date.now();
       const llmStatus = getLlmServiceStatus();
-      
-      if (llmStatus.available) {
-        diagnostics.tests.llm_service = {
-          status: 'ok',
-          time: Date.now() - llmStart,
-          details: llmStatus,
-          note: 'Status check only (no LLM API call) — extraction tested via background processor',
-        };
-      } else {
-        diagnostics.tests.llm_service = {
-          status: 'unavailable',
-          time: Date.now() - llmStart,
-          details: llmStatus,
-          issue: 'No API keys configured',
-        };
-      }
+
+      diagnostics.tests.llm_service = {
+        status: llmStatus.available ? 'ok' : 'unavailable',
+        time: Date.now() - llmStart,
+        available: llmStatus.available,
+        provider: llmStatus.available ? llmStatus.provider : 'none',
+      };
 
       // Test 3: Memory operations
       console.log('🔍 Testing memory operations...');
@@ -83,17 +96,16 @@ export const create_diagnostic_routes = (): Hono => {
       try {
         // Quick read test
         const testQuery = await get_latest_event_probe();
-        
+
         diagnostics.tests.memory_operations = {
           status: 'ok',
           time: Date.now() - memoryStart,
           sample_record_found: !!testQuery
         };
-      } catch (error) {
+      } catch {
         diagnostics.tests.memory_operations = {
           status: 'error',
-          time: Date.now() - memoryStart,
-          error: error instanceof Error ? error.message : 'Unknown error'
+          time: Date.now() - memoryStart
         };
       }
 
@@ -106,26 +118,30 @@ export const create_diagnostic_routes = (): Hono => {
           'https://api.moonshot.cn',
           'https://api.anthropic.com'
         ];
-        
+
         const results = await Promise.allSettled(
-          testUrls.map(url => 
-            fetch(url, { 
-              method: 'HEAD', 
-              signal: AbortSignal.timeout(5000) 
+          testUrls.map(url =>
+            fetch(url, {
+              method: 'HEAD',
+              signal: AbortSignal.timeout(5000)
             }).then(res => ({ url, status: res.status }))
           )
         );
-        
+
+        const reachable = results.filter(
+          r => r.status === 'fulfilled' && r.value.status < 500
+        ).length;
+
         diagnostics.tests.external_connectivity = {
           status: 'ok',
           time: Date.now() - networkStart,
-          results: results.map(r => r.status === 'fulfilled' ? r.value : { error: r.reason?.message })
+          checks_completed: results.length,
+          reachable_checks: reachable
         };
-      } catch (error) {
+      } catch {
         diagnostics.tests.external_connectivity = {
           status: 'error',
-          time: Date.now() - networkStart,
-          error: error instanceof Error ? error.message : 'Unknown error'
+          time: Date.now() - networkStart
         };
       }
 
@@ -138,11 +154,10 @@ export const create_diagnostic_routes = (): Hono => {
         recommendations: generateRecommendations(diagnostics.tests)
       });
 
-    } catch (error) {
+    } catch {
       return c.json({
         success: false,
         error: 'Diagnostic failed',
-        details: error instanceof Error ? error.message : 'Unknown error',
         processing_time: Date.now() - startTime
       }, 500);
     }
@@ -150,8 +165,12 @@ export const create_diagnostic_routes = (): Hono => {
 
   /**
    * Test ingestion with different configurations
+   * Trusted callers only; rate-limited because it can trigger LLM extraction.
    */
-  router.post('/test-ingestion', async (c) => {
+  router.post('/test-ingestion', testIngestionLimiter, async (c) => {
+    if (!getCaller().trusted) {
+      return c.json({ success: false, error: TRUSTED_DIAGNOSTIC_ERROR }, 403);
+    }
     try {
       const body = await c.req.json();
       const testText = body.text || 'This is a test message for ingestion diagnostics.';
@@ -165,7 +184,7 @@ export const create_diagnostic_routes = (): Hono => {
       const ruleBasedStart = Date.now();
       try {
         console.log('🧪 Testing rule-based extraction...');
-        
+
         const response = await fetch('/api/ingestion/ingest/fast', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -177,20 +196,16 @@ export const create_diagnostic_routes = (): Hono => {
           signal: AbortSignal.timeout(15000)
         });
 
-        const data = await response.json();
-        
         results.test_configurations.push({
           name: 'rule_based_fast',
           status: response.ok ? 'success' : 'failed',
-          time: Date.now() - ruleBasedStart,
-          data: data
+          time: Date.now() - ruleBasedStart
         });
-      } catch (error) {
+      } catch {
         results.test_configurations.push({
           name: 'rule_based_fast',
           status: 'error',
-          time: Date.now() - ruleBasedStart,
-          error: error instanceof Error ? error.message : 'Unknown error'
+          time: Date.now() - ruleBasedStart
         });
       }
 
@@ -198,7 +213,7 @@ export const create_diagnostic_routes = (): Hono => {
       const llmStart = Date.now();
       try {
         console.log('🧪 Testing LLM extraction...');
-        
+
         const response = await fetch('/api/ingestion/ingest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -211,44 +226,45 @@ export const create_diagnostic_routes = (): Hono => {
           signal: AbortSignal.timeout(30000)
         });
 
-        const data = await response.json();
-        
         results.test_configurations.push({
           name: 'llm_extraction',
           status: response.ok ? 'success' : 'failed',
-          time: Date.now() - llmStart,
-          data: data
+          time: Date.now() - llmStart
         });
-      } catch (error) {
+      } catch {
         results.test_configurations.push({
           name: 'llm_extraction',
           status: 'error',
-          time: Date.now() - llmStart,
-          error: error instanceof Error ? error.message : 'Unknown error'
+          time: Date.now() - llmStart
         });
       }
+
+      const fastest = results.test_configurations.reduce((fastest, current) =>
+        current.time < fastest.time ? current : fastest
+      );
 
       return c.json({
         success: true,
         results,
         summary: {
-          fastest_method: results.test_configurations.reduce((fastest, current) => 
-            current.time < fastest.time ? current : fastest
-          ),
+          fastest_method: {
+            name: fastest.name,
+            status: fastest.status,
+            time: fastest.time
+          },
           recommendations: results.test_configurations.map(config => ({
             method: config.name,
             recommended: config.status === 'success' && config.time < 15000,
-            reason: config.status !== 'success' ? 'Failed' : 
+            reason: config.status !== 'success' ? 'Failed' :
                    config.time > 15000 ? 'Too slow' : 'Good performance'
           }))
         }
       });
 
-    } catch (error) {
+    } catch {
       return c.json({
         success: false,
-        error: 'Test ingestion failed',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        error: 'Test ingestion failed'
       }, 500);
     }
   });
@@ -264,19 +280,19 @@ function generateRecommendations(tests: Record<string, any>): string[] {
   }
 
   if (tests.llm_service?.status === 'unavailable') {
-    recommendations.push('LLM service unavailable. Set MOONSHOT_API_KEY or ANTHROPIC_API_KEY environment variables.');
+    recommendations.push('LLM service unavailable. Check the configured LLM provider settings.');
   } else if (tests.llm_service?.status === 'error') {
-    recommendations.push('LLM service errors detected. Check API key validity and quota limits.');
+    recommendations.push('LLM service errors detected. Check provider configuration and availability.');
   } else if (tests.llm_service?.time > 10000) {
-    recommendations.push('LLM service is slow. Consider using fast ingestion endpoint (/ingest/fast).');
+    recommendations.push('LLM service is slow. Consider using fast ingestion.');
   }
 
   if (tests.memory_operations?.status !== 'ok') {
-    recommendations.push('Memory operations failing. Check database permissions and indexes.');
+    recommendations.push('Memory operations failing. Check database health.');
   }
 
   if (tests.external_connectivity?.status !== 'ok') {
-    recommendations.push('External connectivity issues. Check firewall and DNS settings.');
+    recommendations.push('External connectivity issues detected.');
   }
 
   if (recommendations.length === 0) {

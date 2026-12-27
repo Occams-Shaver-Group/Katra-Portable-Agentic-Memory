@@ -26,7 +26,7 @@ import logging
 import argparse
 from pathlib import Path
 
-from sdk_client import KatraError, KatraMCPClient, make_client
+from sdk_client import KatraError, KatraMCPClient, base_url_from_mcp_url, make_client
 
 HISTORY_FILE = os.path.expanduser("~/.claude/history.jsonl")
 DEFAULT_MCP_URL = os.environ.get("KATRA_MCP_URL", "http://localhost:3112/mcp")
@@ -197,6 +197,12 @@ def main():
         sys.exit(1)
     if not api_key:
         log.error("No API key. Set KATRA_API_KEY env var or use --api-key-file/--api-key-stdin.")
+        sys.exit(1)
+
+    try:
+        base_url_from_mcp_url(args.mcp_url)
+    except ValueError as exc:
+        log.error(f"Unsafe MCP URL: {exc}")
         sys.exit(1)
 
     log.info(f"Claude Code History Extractor — file: {args.history_file}, MCP: {args.mcp_url}")

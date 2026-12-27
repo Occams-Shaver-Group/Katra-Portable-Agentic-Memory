@@ -188,6 +188,18 @@ export class SkillLoaderService {
     return SkillLoaderService.instance;
   }
 
+  /**
+   * Candidate skills are unreviewed LLM output and must not be injected into
+   * agent prompts until promoted (status: stable). Operators can opt in to
+   * canary serving via SKILL_VERSION_POLICY=candidate_canary.
+   */
+  private isServable(skill: KatraSkill): boolean {
+    if (skill.status === 'candidate') {
+      return process.env.SKILL_VERSION_POLICY === 'candidate_canary';
+    }
+    return true;
+  }
+
   // ── File scanning ─────────────────────────────────────────────
 
   refresh(): void {
@@ -351,6 +363,7 @@ export class SkillLoaderService {
       const skill = this.skills[i];
       const docVec = this.docVectors[i];
 
+      if (!this.isServable(skill)) continue;
       if (category && skill.category !== category) continue;
 
       const score = this.cosineSimilarity(queryVec, docVec.tf);
@@ -408,9 +421,13 @@ export class SkillLoaderService {
 
   // ── Load ──────────────────────────────────────────────────────
 
-  load(name: string): { metadata: KatraSkill; content: string } | null {
+  load(
+    name: string,
+    options: { includeCandidates?: boolean } = {},
+  ): { metadata: KatraSkill; content: string } | null {
     const skill = this.skills.find(s => s.name === name);
     if (!skill) return null;
+    if (!options.includeCandidates && !this.isServable(skill)) return null;
 
     const content = this.skillContent.get(name) || '';
     return { metadata: skill, content };
@@ -500,6 +517,7 @@ export class SkillLoaderService {
     const scored: Array<{ skill: KatraSkill; score: number }> = [];
 
     for (const skill of this.skills) {
+      if (!this.isServable(skill)) continue;
       let totalScore = 0;
       let matchedTriggers = 0;
 
@@ -614,6 +632,7 @@ export class SkillLoaderService {
       const scored: Array<{ skill: KatraSkill; score: number }> = [];
 
       for (const skill of this.skills) {
+        if (!this.isServable(skill)) continue;
         const skillEmbedding = this.embeddingCache.get(skill.name);
         if (skillEmbedding) {
           const similarity = this.cosineSimilarityVec(taskEmbedding, skillEmbedding);
@@ -800,8 +819,10 @@ export class SkillLoaderService {
 
       const collection = db.collection('skill_feedback');
       const skill = this.skills.find(s => s.name === skillName);
+      const { getCaller } = await import('../../kernel/auth/caller-identity.js');
       await collection.insertOne({
         skill_name: skillName,
+        caller_user_id: getCaller().user_id,
         session_id: sessionId,
         outcome,
         notes: notes || null,

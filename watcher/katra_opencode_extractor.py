@@ -16,12 +16,13 @@ Usage:
 import json
 import os
 import sqlite3
+import sys
 import time
 import hashlib
 import logging
 import argparse
 
-from sdk_client import KatraError, make_client
+from sdk_client import KatraError, base_url_from_mcp_url, make_client
 
 # ── Config ──────────────────────────────────────────────────────────────────
 OPENCODE_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
@@ -170,6 +171,12 @@ def main():
     if not args.api_key:
         log.error("No API key. Set KATRA_API_KEY env var or --api-key.")
         return
+
+    try:
+        base_url_from_mcp_url(args.mcp_url)
+    except ValueError as exc:
+        log.error(f"Unsafe MCP URL: {exc}")
+        sys.exit(1)
 
     log.info(
         f"Katra OpenCode Extractor v2 (delta) — DB: {args.db}, "

@@ -15,6 +15,7 @@
  * reconnecting or re-registering anything.
  */
 import { connect_to_mongodb, is_database_connected } from '../kernel/platform/connection.js';
+import { runWithSystemDb } from '../kernel/tenant/tenant-context.js';
 import { get_redis_client } from '../kernel/platform/redis-connection.js';
 import { ensureApiKeys, ensureClientKeys, logGeneratedKeys } from '../kernel/auth/api-key-manager.js';
 import { getAgentIdentityName } from '../services/infrastructure/agent-identity.js';
@@ -195,7 +196,10 @@ export async function bootstrapKernel(options: BootstrapOptions = {}): Promise<K
   if (bootstrapResult) return bootstrapResult;
   if (bootstrapInFlight) return bootstrapInFlight;
 
-  bootstrapInFlight = runBootstrap(options)
+  // Kernel boot performs explicit system-level database access (migrations,
+  // API/client key provisioning, identity and LLM config) with no tenant
+  // context, so run it inside the system-database scope.
+  bootstrapInFlight = runWithSystemDb(() => runBootstrap(options))
     .then((result) => {
       bootstrapResult = result;
       return result;

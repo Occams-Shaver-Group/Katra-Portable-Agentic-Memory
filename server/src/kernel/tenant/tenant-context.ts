@@ -16,6 +16,7 @@ export interface TenantContext {
 }
 
 const tenantStorage = new AsyncLocalStorage<TenantContext>();
+const systemStorage = new AsyncLocalStorage<boolean>();
 
 /**
  * Run a function within a tenant context.
@@ -23,6 +24,23 @@ const tenantStorage = new AsyncLocalStorage<TenantContext>();
  */
 export function runWithTenant<T>(ctx: TenantContext, fn: () => T): T {
   return tenantStorage.run(ctx, fn);
+}
+
+/**
+ * Run a function in the explicit system-database scope. In multi-tenant mode
+ * get_database() fails closed without a tenant context unless the caller has
+ * explicitly opted into system operations (admin key, migrations, boot).
+ */
+export function runWithSystemDb<T>(fn: () => T): T {
+  return systemStorage.run(true, fn);
+}
+
+/**
+ * True when the current async context is inside an explicit system-database
+ * scope created by runWithSystemDb().
+ */
+export function isSystemDbContext(): boolean {
+  return systemStorage.getStore() === true;
 }
 
 /**

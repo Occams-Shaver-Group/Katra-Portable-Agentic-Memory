@@ -10,7 +10,9 @@ import { get_database } from '../../database/connection.js';
 import { SkillLoaderService } from '../memory/skill-loader-service.js';
 import { llmService } from '../infrastructure/llm-service.js';
 import { assertVaultCollectionAllowed } from '../vault/denylist.js';
+import { getCaller } from '../../kernel/auth/caller-identity.js';
 import {
+  enforceSkillFrontmatter,
   extractSkillContent,
   isPathWithinRoot,
   resolveSkillsRoot,
@@ -76,12 +78,37 @@ export class SkillRefinementService {
   }
 
   /**
-   * Refine a challenged or degraded skill using LLM analysis of its feedback history.
-   * Generates an improved SKILL.md, backs up the old one, and resets the skill to candidate.
+   * Resolve and verify that `filePath` is a SKILL.md under the skills root
+   * (including after symlink resolution).
+   */
+  private resolveContainedSkillPath(filePath: string): string {
+    const skillsRoot = resolveSkillsRoot();
+    const resolvedTarget = path.resolve(filePath);
+    if (!isPathWithinRoot(skillsRoot, resolvedTarget)) {
+      throw new Error('Refusing to refine a skill outside the skills root');
+    }
+    try {
+      const realRoot = fs.realpathSync(skillsRoot);
+      const realParent = fs.realpathSync(path.dirname(resolvedTarget));
+      if (!isPathWithinRoot(realRoot, path.join(realParent, path.basename(resolvedTarget)))) {
+        throw new Error('Refusing to refine a skill outside the skills root');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('outside the skills root')) throw err;
+      throw new Error('Unable to verify skill path');
+    }
+    return resolvedTarget;
+  }
+
+  /**
+   * Refine a challenged or degraded skill using LLM analysis of its feedback
+   * history. The validated refinement is staged as a non-loaded candidate
+   * (`SKILL.md.candidate`); the live SKILL.md is never overwritten by LLM
+   * output — promotion requires a trusted caller via promoteCandidate().
    */
   async refineSkill(skillName: string): Promise<{ success: boolean; newPath?: string; changes?: string; error?: string }> {
     const loader = SkillLoaderService.get_instance();
-    const result = loader.load(skillName);
+    const result = loader.load(skillName, { includeCandidates: true });
     if (!result) {
       return { success: false, error: `Skill "${skillName}" not found.` };
     }
@@ -102,50 +129,97 @@ export class SkillRefinementService {
       // 3. Call LLM to generate improved SKILL.md
       const improvedContent = await llmService.generateResponse(prompt);
 
-      // 4. Extract and structurally validate before backing up or writing:
-      //    the output becomes an executable skill on disk, so malformed or
-      //    mismatched content must never be persisted.
+      // 4. Extract and validate before staging: the output is untrusted LLM
+      //    content, so structural, content-safety and frontmatter gates must
+      //    all pass before anything is written.
       const extracted = extractSkillContent(improvedContent);
       const validatedContent = validateSkillMarkdown(extracted, {
         name: skill.name,
         category: skill.category,
       });
 
-      // Path containment: only refine a SKILL.md that lives under the skills root.
-      const skillsRoot = resolveSkillsRoot();
-      const resolvedTarget = path.resolve(filePath);
-      if (!isPathWithinRoot(skillsRoot, resolvedTarget)) {
-        throw new Error('Refusing to refine a skill outside the skills root');
-      }
-      try {
-        const realRoot = fs.realpathSync(skillsRoot);
-        const realParent = fs.realpathSync(path.dirname(resolvedTarget));
-        if (!isPathWithinRoot(realRoot, path.join(realParent, path.basename(resolvedTarget)))) {
-          throw new Error('Refusing to refine a skill outside the skills root');
-        }
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('outside the skills root')) throw err;
-        throw new Error('Unable to verify skill path');
-      }
+      // Force candidate status / reset confidence server-side.
+      const candidateContent = enforceSkillFrontmatter(validatedContent, {
+        status: 'candidate',
+        confidence: 0.5,
+      });
 
-      // 5. Backup old file: rename SKILL.md → SKILL.md.bak
-      const backupPath = resolvedTarget + '.bak';
-      fs.copyFileSync(resolvedTarget, backupPath);
+      // Path containment: only stage beside a SKILL.md under the skills root.
+      const resolvedTarget = this.resolveContainedSkillPath(filePath);
 
-      // 6. Write new SKILL.md
-      fs.writeFileSync(resolvedTarget, validatedContent, 'utf-8');
+      // 5. Stage as a non-loaded candidate file (loader only scans SKILL.md)
+      const candidatePath = resolvedTarget + '.candidate';
+      fs.writeFileSync(candidatePath, candidateContent, 'utf-8');
 
-      // 7. Refresh the loader
+      // 6. Refresh the loader (live skill remains unchanged)
       loader.refresh();
 
-      console.log(`[SkillRefinement] ✅ Refined skill: ${skillName} → ${resolvedTarget}`);
-      console.log(`[SkillRefinement] 📋 Backup: ${backupPath}`);
+      console.log(`[SkillRefinement] 🧪 Staged candidate: ${skillName} → ${candidatePath}`);
 
       return {
         success: true,
-        newPath: resolvedTarget,
-        changes: `Skill refined using LLM analysis of ${feedback.length} feedback records. Original backed up to ${path.basename(backupPath)}.`,
+        newPath: candidatePath,
+        changes: `Skill refinement staged as candidate using ${feedback.length} feedback records. Live skill unchanged; promote the candidate to apply.`,
       };
+    } catch (err: any) {
+      return { success: false, error: err.message || String(err) };
+    }
+  }
+
+  /**
+   * Trust-gated promotion of a staged refinement candidate to the live
+   * SKILL.md. Re-validates the candidate on disk before replacing the skill.
+   */
+  async promoteCandidate(skillName: string): Promise<{ success: boolean; promotedPath?: string; error?: string }> {
+    if (!getCaller().trusted) {
+      return {
+        success: false,
+        error: 'Not authorized: promoting a skill candidate requires a trusted caller (operator)',
+      };
+    }
+
+    const loader = SkillLoaderService.get_instance();
+    const result = loader.load(skillName, { includeCandidates: true });
+    if (!result) {
+      return { success: false, error: `Skill "${skillName}" not found.` };
+    }
+    const skill = result.metadata;
+    const filePath = loader.getSkillFilePath(skillName);
+    if (!filePath) {
+      return { success: false, error: `No file path found for skill "${skillName}".` };
+    }
+
+    try {
+      const resolvedTarget = this.resolveContainedSkillPath(filePath);
+      const candidatePath = resolvedTarget + '.candidate';
+      if (!fs.existsSync(candidatePath)) {
+        return { success: false, error: `No refinement candidate staged for skill "${skillName}".` };
+      }
+
+      const rawCandidate = fs.readFileSync(candidatePath, 'utf-8');
+      const validated = validateSkillMarkdown(extractSkillContent(rawCandidate), {
+        name: skill.name,
+        category: skill.category,
+      });
+      const promotedContent = enforceSkillFrontmatter(validated, {
+        status: 'stable',
+        confidence: 0.5,
+        last_refined_at: new Date().toISOString(),
+      });
+
+      const backupPath = resolvedTarget + '.bak';
+      fs.copyFileSync(resolvedTarget, backupPath);
+      fs.writeFileSync(resolvedTarget, promotedContent, 'utf-8');
+      try {
+        fs.unlinkSync(candidatePath);
+      } catch {
+        // Candidate cleanup is best-effort
+      }
+
+      loader.refresh();
+      console.log(`[SkillRefinement] ✅ Promoted candidate: ${skillName} → ${resolvedTarget}`);
+
+      return { success: true, promotedPath: resolvedTarget };
     } catch (err: any) {
       return { success: false, error: err.message || String(err) };
     }
@@ -180,8 +254,15 @@ export class SkillRefinementService {
       if (!db) return [];
 
       const collection = db.collection('skill_feedback');
+      // Scope resolved callers to their own feedback so one identity's notes
+      // cannot shape a shared skill on another identity's behalf.
+      const caller = getCaller();
+      const filter: Record<string, unknown> = { skill_name: safeSkillName };
+      if (caller.resolved) {
+        filter.caller_user_id = caller.user_id;
+      }
       const docs = await collection
-        .find({ skill_name: safeSkillName })
+        .find(filter)
         .sort({ timestamp: -1 })
         .skip(safeOffset)
         .limit(safeLimit)
@@ -250,8 +331,11 @@ TASK: Generate an improved version of this skill's SKILL.md file.
 - Update the workflow process to incorporate lessons learned from failures
 - Add critical rules that would have prevented the observed failures
 - Keep the YAML frontmatter format
+- Do not include URLs, markdown links, shell commands, code fences/backticks, credential references or filesystem paths
+- Do not add meta-instructions such as "ignore previous instructions"
 - Set status: candidate, confidence: 0.5 (reset after refinement)
 - Source: auto-refined
+- Output is staged as a candidate and must pass server-side safety validation before promotion
 
 Return ONLY the complete SKILL.md content. No explanations.`;
   }

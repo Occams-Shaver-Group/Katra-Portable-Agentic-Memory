@@ -476,6 +476,21 @@ async function canViewMission(missionId: string, caller: CallerIdentity): Promis
   return Boolean(s.shared_id); // shared-scope missions are visible to team identities
 }
 
+/**
+ * Write authority is stricter than read visibility: a shared mission is
+ * visible to team identities, but only its owner (or a trusted operator) may
+ * mutate it. Read authority is not write authority.
+ */
+async function canMutateMission(missionId: string, caller: CallerIdentity): Promise<boolean> {
+  if (caller.trusted) return true;
+  const db = get_database();
+  const state = await db
+    .collection('mission_states')
+    .findOne({ mission_id: missionId }, { projection: { owner_id: 1 } });
+  if (!state) return false;
+  return (state as any).owner_id === caller.user_id;
+}
+
 export async function handleCognitiveTool(
   name: string,
   args: unknown,
@@ -489,6 +504,11 @@ export async function handleCognitiveTool(
 
   const guard = async (missionId: string): Promise<TextContent[] | null> => {
     if (!(await canViewMission(missionId, caller))) return text(`❌ Not authorized for mission ${missionId}.`);
+    return null;
+  };
+
+  const guardWrite = async (missionId: string): Promise<TextContent[] | null> => {
+    if (!(await canMutateMission(missionId, caller))) return text(`❌ Not authorized for mission ${missionId}.`);
     return null;
   };
 
@@ -541,7 +561,7 @@ export async function handleCognitiveTool(
     }
     case 'submit_state_delta': {
       const input = submitStateDeltaInput.parse(args);
-      const denied = await guard(input.mission_id);
+      const denied = await guardWrite(input.mission_id);
       if (denied) return denied;
       if (mode !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { actor } = resolveActor(caller);
@@ -638,7 +658,7 @@ export async function handleCognitiveTool(
     }
     case 'compile_cognitive_baton': {
       const input = compileBatonInput.parse(args);
-      const denied = await guard(input.mission_id);
+      const denied = await guardWrite(input.mission_id);
       if (denied) return denied;
       if (mode !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { actor } = resolveActor(caller);
@@ -672,7 +692,7 @@ export async function handleCognitiveTool(
     }
     case 'checkpoint_mission': {
       const input = checkpointInput.parse(args);
-      const denied = await guard(input.mission_id);
+      const denied = await guardWrite(input.mission_id);
       if (denied) return denied;
       if (mode !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { actor } = resolveActor(caller);
@@ -712,18 +732,10 @@ async function handleSchedulerTool(name: string, args: unknown, caller: CallerId
   if (!db) return text('⚠️ MongoDB disconnected.');
   const scheduler = new SchedulerService(db);
 
-  const canView = async (missionId: string) => {
-    if (caller.trusted) return true;
-    const state = await db.collection('mission_states').findOne({ mission_id: missionId }, { projection: { owner_id: 1, shared_id: 1 } });
-    if (!state) return false;
-    const s = state as any;
-    return s.owner_id === caller.user_id || Boolean(s.shared_id);
-  };
-
   switch (name) {
     case 'create_cognitive_work_item': {
       const input = createWorkItemInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canMutateMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const { measureCognitiveCost } = await import('./cost-model.js');
       const measured = await measureCognitiveCost(db, input.mission_id);
       const authority_class = resolveEffectiveClass(input.authority_class, {
@@ -757,14 +769,14 @@ async function handleSchedulerTool(name: string, args: unknown, caller: CallerId
     }
     case 'get_cognitive_queue': {
       const input = queueInput.parse(args);
-      if (input.mission_id && !(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (input.mission_id && !(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const queue = await scheduler.listQueue(input.mission_id, caller);
       if (queue.length === 0) return text('Queue empty — no shadow work items.');
       return text(queue.map(w => `- [${w.status}/${w.trigger}] ${w.work_item_id} ${w.mode}: ${w.description.slice(0, 120)} · cost=${w.features.cognitive_cost} (${w.features.cost_basis})`).join('\n'));
     }
     case 'explain_scheduler_decision': {
       const input = explainInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       // Run a shadow pass so the explanation reflects current state, then explain.
       await scheduler.runShadowPass(input.mission_id);
       return text(await scheduler.explainLatest(input.mission_id));
@@ -811,18 +823,10 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
   const db = get_database();
   if (!db) return text('⚠️ MongoDB disconnected.');
 
-  const canView = async (missionId: string) => {
-    if (caller.trusted) return true;
-    const state = await db.collection('mission_states').findOne({ mission_id: missionId }, { projection: { owner_id: 1, shared_id: 1 } });
-    if (!state) return false;
-    const s = state as any;
-    return s.owner_id === caller.user_id || Boolean(s.shared_id);
-  };
-
   switch (name) {
     case 'list_uncertainties': {
       const input = missionOnlyInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const rows = await db.collection('epistemic_entries')
         .find({ mission_id: input.mission_id, entry_type: 'uncertainty', status: { $in: ['active', 'accepted', 'challenged'] } }, { projection: { _id: 0, entry_id: 1, statement: 1, status: 1, consequence_if_false: 1, independence_requirement: 1, information_needed: 1 } })
         .toArray() as unknown as Array<Record<string, unknown>>;
@@ -831,7 +835,7 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
     }
     case 'evaluate_triggers': {
       const input = missionOnlyInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const { evaluateTriggers } = await import('./uncertainty-triggers.js');
       const { fired, byTrigger } = await evaluateTriggers(db, input.mission_id);
       const lines = [`Fired ${fired.length} trigger(s) — deterministic, no model calls.`];
@@ -841,14 +845,14 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
     }
     case 'trace_assumption_dependencies': {
       const input = traceInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const { traceAssumptionDependencies } = await import('./dependency-traversal.js');
       const trace = await traceAssumptionDependencies(db, input.mission_id, input.entry_id, input.depth_bound);
       return text(`Transitive dependents of ${trace.root_entry_id}: ${trace.dependents.join(', ') || 'none'} · depth bound ${trace.depth_bound_applied}${trace.cycle_detected ? ' · CYCLE DETECTED (bounded)' : ''}`);
     }
     case 'invalidate_decision': {
       const input = invalidateInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canMutateMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       if (cognitiveControlMode() !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { invalidateDecision } = await import('./invalidation.js');
       const result = await invalidateDecision(db, input.mission_id, input.decision_entry_id, caller.user_id, input.reason);
@@ -856,7 +860,7 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
     }
     case 'propose_experiment': {
       const input = proposeExperimentInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canMutateMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       if (cognitiveControlMode() !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { proposeExperiment } = await import('./experiment-registry.js');
       const exp = await proposeExperiment(db, input.mission_id, caller.user_id, input.statement, input.separates_hypotheses);
@@ -864,7 +868,7 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
     }
     case 'record_experiment_result': {
       const input = recordResultInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canMutateMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       if (cognitiveControlMode() !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { resolveExperiment } = await import('./experiment-registry.js');
       const exp = await resolveExperiment(db, input.mission_id, input.experiment_entry_id, caller.user_id, {
@@ -876,14 +880,14 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
     }
     case 'get_trigger_report': {
       const input = missionOnlyInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const { getTriggerReport } = await import('./trigger-telemetry.js');
       const report = await getTriggerReport(db, input.mission_id);
       return text(`Triggers: ${report.fires} fires · ${report.useful} useful · ${report.performative} performative · ${report.unnecessary} unnecessary cost · total ${report.total_tokens} measured tokens · ${report.cost_per_useful_trigger.toFixed(1)} tokens per useful trigger.`);
     }
     case 'create_blind_work_item': {
       const input = blindWorkInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canMutateMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       if (cognitiveControlMode() !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { buildBlindBrief, createBlindWorkItem } = await import('./blind-work.js');
       const brief = await buildBlindBrief(db, input.mission_id, input.uncertainty_entry_id);
@@ -892,7 +896,7 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
     }
     case 'record_trigger_outcome': {
       const input = triggerOutcomeInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canMutateMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       if (cognitiveControlMode() !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const { recordTriggerOutcome } = await import('./trigger-telemetry.js');
       const rec = await recordTriggerOutcome(db, {
@@ -901,11 +905,17 @@ async function handleUncertaintyTool(name: string, args: unknown, caller: Caller
         entry_id: input.entry_id,
         reason: input.note ?? '',
       }, input.outcome, input.note);
+      // Attribute the caller-supplied classification so replay can exclude
+      // evidence attested by the candidate proposer themselves.
+      await db.collection('trigger_evaluations').updateOne(
+        { evaluation_id: rec.evaluation_id },
+        { $set: { recorded_by: caller.user_id } } as any,
+      );
       return text(`Outcome recorded: ${rec.evaluation_id} — ${rec.outcome} at ${rec.token_cost} measured tokens.`);
     }
     case 'get_hypothesis_diversity': {
       const input = missionOnlyInput.parse(args);
-      if (!(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
+      if (!(await canViewMission(input.mission_id, caller))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
       const { measureHypothesisDiversity } = await import('./hypothesis-diversity.js');
       const r = await measureHypothesisDiversity(db, input.mission_id);
       return text(`Hypotheses: ${r.submitted_count} submitted · ${r.distinct_forms} distinct forms · ${r.falsifiable_count} falsifiable · ${r.flagged_not_falsifiable.length} flagged not-falsifiable [${r.flagged_not_falsifiable.join(', ') || 'none'}] · ${r.distinct_authors} authors · ${r.alternatives_recorded} recorded alternatives.`);
@@ -1081,7 +1091,7 @@ async function handleActivationTool(
       if (cognitiveControlMode() !== 'write') return text('❌ COGNITIVE_CONTROL_ENABLED=read — writes disabled.');
       const missionId = await missionOfDecision(input.decision_id);
       if (!missionId) return text(`❌ Decision not found: ${input.decision_id}`);
-      if (!(await canViewMission(missionId, caller))) return text(`❌ Not authorized for mission ${missionId}.`);
+      if (!(await canMutateMission(missionId, caller))) return text(`❌ Not authorized for mission ${missionId}.`);
       const updated = await recordAllocatorObservation(db, {
         decisionId: input.decision_id,
         agentId: input.agent_id ?? null,

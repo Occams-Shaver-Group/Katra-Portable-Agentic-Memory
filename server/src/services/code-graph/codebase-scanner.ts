@@ -61,6 +61,25 @@ const LANGUAGES: Record<string, string> = {
 /** VCS markers that stop the ignore-file ancestor walk (exclusive stop is not used; inclusive). */
 const VCS_MARKERS = ['.git', '.hg', '.svn'];
 
+/** Ignore patterns longer than this (or with too many wildcards) are skipped. */
+const MAX_IGNORE_PATTERN_LENGTH = 512;
+const MAX_IGNORE_WILDCARDS = 8;
+
+type GlobToken =
+  | { kind: 'literal'; char: string }
+  | { kind: 'any' }
+  | { kind: 'star' }
+  | { kind: 'dstar' }
+  | { kind: 'dstarDir' }
+  | { kind: 'class'; regex: RegExp };
+
+interface GlobMatcher {
+  /** Cached regex for simple/fallback patterns (compiled once). */
+  regex: RegExp | null;
+  /** Linear-time token matcher, used when a regex could backtrack. */
+  tokens: GlobToken[] | null;
+}
+
 interface IgnorePattern {
   /** Glob body: no leading `/`, no trailing `/`, no `!` prefix. */
   pattern: string;
@@ -70,6 +89,8 @@ interface IgnorePattern {
   dirOnly: boolean;
   /** Leading `/` — anchored to the ignore file's directory. */
   anchored: boolean;
+  /** Precompiled matcher (compiled once per pattern, not per path). */
+  matcher: GlobMatcher;
 }
 
 interface IgnoreLevel {
@@ -130,12 +151,156 @@ function globToRegex(glob: string): RegExp {
   return new RegExp(re);
 }
 
+/** Count glob wildcard tokens (`*`, `**`, `?`), ignoring escaped ones. */
+function countWildcards(glob: string): number {
+  let count = 0;
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '\\' && i + 1 < glob.length) {
+      i++;
+    } else if (c === '*') {
+      if (glob[i + 1] === '*') i++;
+      count++;
+    } else if (c === '?') {
+      count++;
+    }
+  }
+  return count;
+}
+
+/** Collapse runs of 3+ stars to `**` (prevents redundant wildcard tokens). */
+function collapseStars(glob: string): string {
+  return glob.replace(/\*{3,}/g, '**');
+}
+
+/** Compile a glob into linear-time tokens; null when a class is malformed. */
+function compileGlobTokens(glob: string): GlobToken[] | null {
+  const tokens: GlobToken[] = [];
+  try {
+    for (let i = 0; i < glob.length; i++) {
+      const c = glob[i];
+      if (c === '\\' && i + 1 < glob.length) {
+        tokens.push({ kind: 'literal', char: glob[i + 1] });
+        i++;
+      } else if (c === '*') {
+        if (glob[i + 1] === '*') {
+          i++;
+          if (glob[i + 1] === '/') {
+            i++;
+            tokens.push({ kind: 'dstarDir' });
+          } else {
+            tokens.push({ kind: 'dstar' });
+          }
+        } else {
+          tokens.push({ kind: 'star' });
+        }
+      } else if (c === '?') {
+        tokens.push({ kind: 'any' });
+      } else if (c === '[') {
+        const end = glob.indexOf(']', i + 1);
+        if (end > i + 1) {
+          let body = glob.slice(i + 1, end);
+          if (body[0] === '!' || body[0] === '^') body = `^${body.slice(1)}`;
+          const escapedBody = body.replace(/[\\\]\[]/g, '\\$&');
+          tokens.push({
+            kind: 'class',
+            regex: new RegExp(`^[${escapedBody}]$`),
+          });
+          i = end;
+        } else {
+          tokens.push({ kind: 'literal', char: '[' });
+        }
+      } else {
+        tokens.push({ kind: 'literal', char: c });
+      }
+    }
+  } catch {
+    return null;
+  }
+  return tokens;
+}
+
+/** Linear-time glob matcher (DP over tokens), immune to regex backtracking. */
+function matchGlobTokens(tokens: GlobToken[], text: string): boolean {
+  const n = text.length;
+  let dp = new Uint8Array(n + 1);
+  dp[0] = 1;
+  for (const token of tokens) {
+    const next = new Uint8Array(n + 1);
+    switch (token.kind) {
+      case 'literal':
+        for (let k = 1; k <= n; k++) {
+          if (dp[k - 1] && text[k - 1] === token.char) next[k] = 1;
+        }
+        break;
+      case 'any':
+        for (let k = 1; k <= n; k++) {
+          if (dp[k - 1] && text[k - 1] !== '/') next[k] = 1;
+        }
+        break;
+      case 'class':
+        for (let k = 1; k <= n; k++) {
+          if (dp[k - 1] && token.regex.test(text[k - 1])) next[k] = 1;
+        }
+        break;
+      case 'star':
+        next[0] = dp[0];
+        for (let k = 1; k <= n; k++) {
+          next[k] = dp[k] || (text[k - 1] !== '/' && next[k - 1]) ? 1 : 0;
+        }
+        break;
+      case 'dstar':
+        next[0] = dp[0];
+        for (let k = 1; k <= n; k++) {
+          next[k] = dp[k] || next[k - 1] ? 1 : 0;
+        }
+        break;
+      case 'dstarDir': {
+        next[0] = dp[0];
+        let anyPrefix = dp[0] === 1;
+        for (let k = 1; k <= n; k++) {
+          if (dp[k] || (text[k - 1] === '/' && anyPrefix)) next[k] = 1;
+          if (dp[k]) anyPrefix = true;
+        }
+        break;
+      }
+    }
+    dp = next;
+  }
+  return dp[n] === 1;
+}
+
+/** Compile a glob once into a safe matcher (regex for simple, tokens for complex). */
+function compileGlob(glob: string): GlobMatcher {
+  const tokens = compileGlobTokens(glob);
+  if (!tokens) {
+    // Malformed character class / invalid regex: treat the whole pattern literally.
+    const literal = glob.split('').map(escapeChar).join('');
+    let regex: RegExp | null = null;
+    try {
+      regex = new RegExp(`^${literal}$`);
+    } catch {
+      regex = null;
+    }
+    return { regex, tokens: null };
+  }
+  if (countWildcards(glob) <= 1) {
+    try {
+      return { regex: globToRegex(glob), tokens };
+    } catch {
+      return { regex: null, tokens };
+    }
+  }
+  return { regex: null, tokens };
+}
+
 /** Parse one ignore file's text into ordered patterns (gitignore syntax). */
 function parseIgnoreFile(content: string): IgnorePattern[] {
   const patterns: IgnorePattern[] = [];
   for (let raw of content.split(/\r?\n/)) {
     raw = raw.replace(/[ \t]+$/, '');
     if (raw === '' || raw.startsWith('#')) continue;
+    if (raw.length > MAX_IGNORE_PATTERN_LENGTH) continue;
     let negated = false;
     if (raw.startsWith('!')) {
       negated = true;
@@ -154,7 +319,15 @@ function parseIgnoreFile(content: string): IgnorePattern[] {
       raw = raw.slice(1);
     }
     if (raw === '') continue;
-    patterns.push({ pattern: raw, negated, dirOnly, anchored });
+    raw = collapseStars(raw);
+    if (countWildcards(raw) > MAX_IGNORE_WILDCARDS) continue;
+    patterns.push({
+      pattern: raw,
+      negated,
+      dirOnly,
+      anchored,
+      matcher: compileGlob(raw),
+    });
   }
   return patterns;
 }
@@ -229,13 +402,17 @@ function matchesPattern(
 ): boolean {
   if (rel === '' || rel === '.') return false;
   const segments = rel.split('/');
-  const re = globToRegex(p.pattern);
+  const test = (text: string): boolean => {
+    if (p.matcher.regex) return p.matcher.regex.test(text);
+    if (p.matcher.tokens) return matchGlobTokens(p.matcher.tokens, text);
+    return false;
+  };
   for (let k = 1; k <= segments.length; k++) {
     const prefixIsDir = k < segments.length || isDir;
     if (p.dirOnly && !prefixIsDir) continue;
     if (p.anchored || p.pattern.includes('/')) {
-      if (re.test(segments.slice(0, k).join('/'))) return true;
-    } else if (re.test(segments[k - 1])) {
+      if (test(segments.slice(0, k).join('/'))) return true;
+    } else if (test(segments[k - 1])) {
       return true;
     }
   }

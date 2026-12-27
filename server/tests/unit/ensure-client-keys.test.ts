@@ -1,11 +1,12 @@
 /**
  * Unit tests: ensureClientKeys (F1 — client_keys provisioning)
  *
- * Provisions katra (legacy key hash) + identities declared in
- * KATRA_EXTRA_IDENTITIES (freshly generated) into
- * system_settings.client_keys. Asserts: idempotency, hashes-only in the
- * database, plaintext printed exactly once, and that the stored hashes feed
- * resolveCallerIdentity end to end.
+ * Provisions the identities declared in KATRA_EXTRA_IDENTITIES (freshly
+ * generated) into system_settings.client_keys and never maps the retired
+ * legacy MCP key to the local identity. Asserts: idempotency, hashes-only in
+ * the database, plaintext printed exactly once, legacy mappings are dropped
+ * and persisted away, and that the stored hashes feed resolveCallerIdentity
+ * end to end.
  *
  * Uses a dedicated throwaway MongoDB database on the local dev mongod so the
  * production data is never touched; the settings document lives in a
@@ -87,22 +88,21 @@ describe('ensureClientKeys', () => {
     delete process.env.KATRA_EXTRA_IDENTITIES;
   });
 
-  it('provisions katra (legacy hash) plus the identities declared in KATRA_EXTRA_IDENTITIES', async (ctx) => {
+  it('provisions only identities declared in KATRA_EXTRA_IDENTITIES and never maps the legacy key', async (ctx) => {
     if (!mongoReady) return ctx.skip();
     const doc = await readStoredRecord();
     expect(doc).toBeTruthy();
     expect(doc!.key).toBe(TEST_SETTINGS_KEY);
     const records = storedRecords(doc);
-    expect(records).toHaveLength(3);
+    expect(records).toHaveLength(2);
 
     const byUser = new Map(records.map(r => [r.user_id, r]));
-    expect(byUser.has('katra')).toBe(true);
+    expect(byUser.has('katra')).toBe(false);
     expect(byUser.has('agent-a')).toBe(true);
     expect(byUser.has('agent-b')).toBe(true);
 
-    // katra maps to the legacy env key hash — no new key generated for katra.
-    expect(byUser.get('katra')!.key_hash).toBe(hashApiKey(LEGACY_MCP_KEY));
-    expect(byUser.get('katra')!.display_name).toBe('Katra');
+    // No stored record may carry the retired legacy MCP key hash.
+    expect(records.some(r => r.key_hash === hashApiKey(LEGACY_MCP_KEY))).toBe(false);
     expect(byUser.get('agent-a')!.display_name).toBe('Agent-A');
     expect(byUser.get('agent-b')!.display_name).toBe('Agent-B');
 
@@ -169,14 +169,46 @@ describe('ensureClientKeys', () => {
       .map(r => ({ user_id: r.user_id, key_hash: r.key_hash }));
 
     expect(afterHashes).toEqual(firstHashes);
-    expect(storedRecords(after)).toHaveLength(3);
+    expect(storedRecords(after)).toHaveLength(2);
+  });
+
+  it('drops a stored legacy MCP key mapping for the local identity and persists the cleanup', async (ctx) => {
+    if (!mongoReady) return ctx.skip();
+    const cleanupKey = 'test_client_keys_legacy_cleanup';
+    const db = get_database();
+    await db.collection(TEST_COLLECTION).updateOne(
+      { key: cleanupKey },
+      {
+        $set: {
+          key: cleanupKey,
+          value: [{
+            key_hash: hashApiKey(LEGACY_MCP_KEY),
+            user_id: 'katra',
+            display_name: 'Katra',
+            created_at: new Date().toISOString(),
+          }],
+        },
+      },
+      { upsert: true },
+    );
+
+    const previousExtra = process.env.KATRA_EXTRA_IDENTITIES;
+    delete process.env.KATRA_EXTRA_IDENTITIES;
+    try {
+      await ensureClientKeys({ collection: TEST_COLLECTION, settingsKey: cleanupKey });
+    } finally {
+      if (previousExtra !== undefined) process.env.KATRA_EXTRA_IDENTITIES = previousExtra;
+    }
+
+    const cleaned = (await db.collection(TEST_COLLECTION).findOne({ key: cleanupKey })) as any;
+    expect(cleaned.value).toEqual([]);
   });
 
   it('feeds resolveCallerIdentity end to end', async (ctx) => {
     if (!mongoReady) return ctx.skip();
     clearClientKeyIdentities();
     await ensureClientKeys({ collection: TEST_COLLECTION, settingsKey: TEST_SETTINGS_KEY });
-    expect(getClientKeyIdentityCount()).toBe(3);
+    expect(getClientKeyIdentityCount()).toBe(2);
 
     // Present agent-a's printed plaintext key from a remote address.
     const identity = await resolveCallerIdentity({
@@ -193,12 +225,12 @@ describe('ensureClientKeys', () => {
     });
     expect(agentBIdentity).toEqual({ user_id: 'agent-b', trusted: false, resolved: true });
 
-    // The legacy env key resolves to katra untrusted.
+    // The retired legacy env key resolves to no identity (rejected).
     const legacyIdentity = await resolveCallerIdentity({
       remoteAddress: '192.0.2.99',
       headers: { authorization: `Bearer ${LEGACY_MCP_KEY}` },
       url: '/mcp',
     });
-    expect(legacyIdentity).toEqual({ user_id: 'katra', trusted: false, resolved: true });
+    expect(legacyIdentity).toBeNull();
   });
 });

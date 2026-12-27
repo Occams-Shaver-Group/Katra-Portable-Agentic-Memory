@@ -28,6 +28,41 @@ export const REPLAY_MIN_USAGE = 3;
 /** §4.13: recorded negative outcomes above this share of usage = regression. */
 export const REPLAY_MAX_NEGATIVE_RATE = 0.5;
 
+const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SEMVER_RE = /^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/;
+
+function validateSkillVersion(skill: string, version: string): { skill: string; version: string } {
+  const s = skill.trim();
+  const v = version.trim();
+  if (!s || !v) throw new Error('skill and version are required');
+  if (!SKILL_SLUG_RE.test(s) || !SEMVER_RE.test(v)) {
+    throw new Error('invalid skill/version: skill must be a slug and version must be semver (path separators rejected)');
+  }
+  return { skill: s, version: v };
+}
+
+async function canaryRegressionEvidence(
+  db: Db,
+  missionId: string,
+  since: string,
+  until?: string,
+): Promise<{ regressions: number; total: number }> {
+  const rows = (await db
+    .collection(COLLECTIONS.triggerEvaluations)
+    .find({ mission_id: missionId }, { projection: { _id: 0, outcome: 1, fired_at: 1 } })
+    .toArray()) as any[];
+  const inWindow = rows.filter(r => {
+    if (typeof r.fired_at !== 'string') return false;
+    if (r.fired_at < since) return false;
+    if (until && r.fired_at > until) return false;
+    return true;
+  });
+  return {
+    total: inWindow.length,
+    regressions: inWindow.filter(r => r.outcome === 'unnecessary_cost').length,
+  };
+}
+
 async function record(
   db: Db,
   entry: Omit<SkillEvolutionRecord, 'entry_id' | 'created_at'>,
@@ -57,13 +92,11 @@ export async function proposeSkillCandidate(
   db: Db,
   opts: { skill: string; version: string; note: string; actorId: string },
 ): Promise<SkillEvolutionRecord> {
-  if (!opts.skill.trim() || !opts.version.trim()) {
-    throw new Error('skill and version are required');
-  }
+  const { skill, version } = validateSkillVersion(opts.skill, opts.version);
   return record(db, {
     kind: 'candidate',
-    skill: opts.skill.trim(),
-    version: opts.version.trim(),
+    skill,
+    version,
     actor_id: opts.actorId,
     candidate_id: `cand_${randomUUID().slice(0, 8)}`,
     note: opts.note,
@@ -90,30 +123,69 @@ export async function runSkillReplay(
     return { verdict: (existing.detail?.verdict as any) ?? 'insufficient', detail: existing.detail ?? {} };
   }
 
-  // Historical usage: every stored delta or baton that recorded this skill.
+  // Historical usage: every stored delta or baton that recorded this skill,
+  // EXCLUDING evidence the candidate proposer authored or owns. A candidate
+  // cannot self-attest its own replay evidence by writing missions/deltas.
   const deltas = (await db
     .collection(COLLECTIONS.stateDeltas)
-    .find({}, { projection: { _id: 0, mission_id: 1, skills_used: 1 } })
+    .find({}, { projection: { _id: 0, mission_id: 1, skills_used: 1, author_id: 1 } })
     .toArray()) as any[];
   const batons = (await db
     .collection(COLLECTIONS.cognitiveBatons)
-    .find({}, { projection: { _id: 0, mission_id: 1, skill_versions: 1 } })
+    .find({}, { projection: { _id: 0, mission_id: 1, skill_versions: 1, recipient_id: 1 } })
     .toArray()) as any[];
-  const usageMissions = new Set<string>();
+
+  const candidateMissionIds = new Set<string>();
   for (const d of deltas) {
-    if (d.skills_used && Object.prototype.hasOwnProperty.call(d.skills_used, candidate.skill)) usageMissions.add(d.mission_id);
+    if (d.skills_used && Object.prototype.hasOwnProperty.call(d.skills_used, candidate.skill)) candidateMissionIds.add(d.mission_id);
   }
   for (const b of batons) {
-    if (b.skill_versions && Object.prototype.hasOwnProperty.call(b.skill_versions, candidate.skill)) usageMissions.add(b.mission_id);
+    if (b.skill_versions && Object.prototype.hasOwnProperty.call(b.skill_versions, candidate.skill)) candidateMissionIds.add(b.mission_id);
+  }
+  const missionRows = candidateMissionIds.size > 0
+    ? (await db
+        .collection(COLLECTIONS.missionStates)
+        .find({ mission_id: { $in: [...candidateMissionIds] } }, { projection: { _id: 0, mission_id: 1, owner_id: 1 } })
+        .toArray()) as any[]
+    : [];
+  const ownerByMission = new Map<string, string | undefined>();
+  for (const m of missionRows) ownerByMission.set(m.mission_id, m.owner_id);
+  const isIndependentMission = (missionId: unknown): boolean => {
+    if (typeof missionId !== 'string') return false;
+    const owner = ownerByMission.get(missionId);
+    return owner !== undefined && owner !== candidate.actor_id;
+  };
+
+  const usageMissions = new Set<string>();
+  for (const d of deltas) {
+    if (!d.skills_used || !Object.prototype.hasOwnProperty.call(d.skills_used, candidate.skill)) continue;
+    if (d.author_id === candidate.actor_id) continue;
+    if (!isIndependentMission(d.mission_id)) continue;
+    usageMissions.add(d.mission_id);
+  }
+  for (const b of batons) {
+    if (!b.skill_versions || !Object.prototype.hasOwnProperty.call(b.skill_versions, candidate.skill)) continue;
+    if (b.recipient_id === candidate.actor_id) continue;
+    if (!isIndependentMission(b.mission_id)) continue;
+    usageMissions.add(b.mission_id);
   }
 
-  // Recorded negative outcomes on the missions that used the skill.
-  const negative = await db
-    .collection(COLLECTIONS.triggerEvaluations)
-    .countDocuments({ mission_id: { $in: [...usageMissions] }, outcome: 'unnecessary_cost' });
-  const totalOutcomes = await db
-    .collection(COLLECTIONS.triggerEvaluations)
-    .countDocuments({ mission_id: { $in: [...usageMissions] } });
+  // Recorded negative outcomes on the missions that used the skill. Outcomes
+  // attributed to the candidate proposer are excluded from the evidence.
+  const evaluationRows = usageMissions.size > 0
+    ? (await db
+        .collection(COLLECTIONS.triggerEvaluations)
+        .find(
+          { mission_id: { $in: [...usageMissions] } },
+          { projection: { _id: 0, mission_id: 1, outcome: 1, actor_id: 1, recorded_by: 1 } },
+        )
+        .toArray()) as any[]
+    : [];
+  const independentOutcomes = evaluationRows.filter(
+    e => e.actor_id !== candidate.actor_id && e.recorded_by !== candidate.actor_id,
+  );
+  const negative = independentOutcomes.filter(e => e.outcome === 'unnecessary_cost').length;
+  const totalOutcomes = independentOutcomes.length;
 
   const usage = usageMissions.size;
   const negativeRate = totalOutcomes > 0 ? negative / totalOutcomes : 0;
@@ -132,7 +204,7 @@ export async function runSkillReplay(
     total_outcomes: totalOutcomes,
     negative_rate: negativeRate,
     replay_max_negative_rate: REPLAY_MAX_NEGATIVE_RATE,
-    basis: 'state_deltas.skills_used + cognitive_batons.skill_versions over all historical missions; trigger_evaluations outcomes, read from stored records',
+    basis: 'state_deltas.skills_used + cognitive_batons.skill_versions over historical missions not owned/authored by the candidate proposer; trigger_evaluations outcomes, read from stored records and excluding proposer-attested rows',
   };
   await record(db, {
     kind: 'replay',
@@ -178,11 +250,50 @@ export async function completeSkillCanary(
   db: Db,
   opts: { candidateId: string; outcome: 'ok' | 'regressed'; actorId: string },
 ): Promise<SkillEvolutionRecord> {
-  const canary = await db.collection(COLLECTIONS.skillEvolution).findOne(
-    { candidate_id: opts.candidateId, kind: 'canary' },
+  if (opts.outcome !== 'ok' && opts.outcome !== 'regressed') {
+    throw new Error(`invalid canary outcome: ${JSON.stringify(opts.outcome)} (expected 'ok' or 'regressed')`);
+  }
+  const candidate = await db.collection(COLLECTIONS.skillEvolution).findOne(
+    { candidate_id: opts.candidateId, kind: 'candidate' },
     { projection: { _id: 0 } },
   ) as unknown as SkillEvolutionRecord | null;
-  if (!canary) throw new Error(`no canary recorded for ${opts.candidateId}`);
+  if (!candidate) throw new Error(`candidate not found: ${opts.candidateId}`);
+
+  if (opts.actorId === candidate.actor_id) {
+    await refuse(db, candidate.skill, opts.actorId, 'canary refused: separation of duties — canary completer must differ from candidate proposer', opts.candidateId);
+    throw new Error('canary refused: separation of duties — canary completer must differ from candidate proposer (refusal recorded)');
+  }
+
+  const completed = await db.collection(COLLECTIONS.skillEvolution).findOne(
+    { candidate_id: opts.candidateId, kind: 'canary', 'detail.status': 'completed' },
+    { projection: { _id: 0 } },
+  ) as unknown as SkillEvolutionRecord | null;
+  if (completed) {
+    await refuse(db, candidate.skill, opts.actorId, 'canary refused: canary already completed', opts.candidateId);
+    throw new Error('canary refused: canary already completed (refusal recorded)');
+  }
+
+  const canary = await db.collection(COLLECTIONS.skillEvolution).findOne(
+    { candidate_id: opts.candidateId, kind: 'canary', 'detail.status': 'active' },
+    { projection: { _id: 0 } },
+  ) as unknown as SkillEvolutionRecord | null;
+  if (!canary) {
+    await refuse(db, candidate.skill, opts.actorId, 'canary refused: no active canary (missing or already completed)', opts.candidateId);
+    throw new Error(`canary refused: no active canary recorded for ${opts.candidateId} (refusal recorded)`);
+  }
+  if (opts.actorId === canary.actor_id) {
+    await refuse(db, candidate.skill, opts.actorId, 'canary refused: separation of duties — canary completer must differ from canary starter', opts.candidateId);
+    throw new Error('canary refused: separation of duties — canary completer must differ from canary starter (refusal recorded)');
+  }
+
+  const evidence = canary.mission_id
+    ? await canaryRegressionEvidence(db, canary.mission_id, canary.created_at)
+    : { regressions: 0, total: 0 };
+  if (opts.outcome === 'ok' && evidence.regressions > 0) {
+    await refuse(db, candidate.skill, opts.actorId, `canary refused: stored evidence shows ${evidence.regressions} unnecessary_cost outcome(s) during the canary window`, opts.candidateId);
+    throw new Error('canary refused: outcome ok contradicts recorded regression evidence (refusal recorded)');
+  }
+
   return record(db, {
     kind: 'canary',
     skill: canary.skill,
@@ -190,7 +301,16 @@ export async function completeSkillCanary(
     actor_id: opts.actorId,
     candidate_id: opts.candidateId,
     mission_id: canary.mission_id,
-    detail: { status: 'completed', outcome: opts.outcome },
+    detail: {
+      status: 'completed',
+      outcome: opts.outcome,
+      server_observed: {
+        regression_outcomes: evidence.regressions,
+        total_outcomes: evidence.total,
+        window_start: canary.created_at,
+        checked_at: new Date().toISOString(),
+      },
+    },
   });
 }
 
@@ -226,6 +346,34 @@ export async function promoteSkillVersion(
     throw new Error('promotion refused: no completed ok-canary evidence (refusal recorded)');
   }
 
+  // Gate 3: canary provenance + separation of duties. A candidate proposer
+  // cannot complete their own canary or promote their own candidate, and the
+  // promoter must differ from the canary completer. The started canary record
+  // must exist and stored regression evidence must not contradict outcome ok.
+  const started = await db.collection(COLLECTIONS.skillEvolution).findOne(
+    { candidate_id: opts.candidateId, kind: 'canary', 'detail.status': 'active' },
+    { projection: { _id: 0 } },
+  ) as unknown as SkillEvolutionRecord | null;
+  if (!started) {
+    await refuse(db, candidate.skill, opts.actorId, 'promotion refused: no active canary start record', opts.candidateId);
+    throw new Error('promotion refused: no active canary start record (refusal recorded)');
+  }
+  if (canary.actor_id === candidate.actor_id || started.actor_id === canary.actor_id) {
+    await refuse(db, candidate.skill, opts.actorId, 'promotion refused: separation of duties — canary completer must differ from proposer and canary starter', opts.candidateId);
+    throw new Error('promotion refused: separation of duties (canary completer, refusal recorded)');
+  }
+  if (opts.actorId === candidate.actor_id || opts.actorId === canary.actor_id) {
+    await refuse(db, candidate.skill, opts.actorId, 'promotion refused: separation of duties — promoter must differ from candidate proposer and canary completer', opts.candidateId);
+    throw new Error('promotion refused: separation of duties — promoter must differ from candidate proposer and canary completer (refusal recorded)');
+  }
+  if (canary.mission_id) {
+    const evidence = await canaryRegressionEvidence(db, canary.mission_id, started.created_at, canary.created_at);
+    if (evidence.regressions > 0) {
+      await refuse(db, candidate.skill, opts.actorId, `promotion refused: stored evidence shows ${evidence.regressions} unnecessary_cost outcome(s) during the canary window`, opts.candidateId);
+      throw new Error('promotion refused: ok-canary contradicted by recorded regression evidence (refusal recorded)');
+    }
+  }
+
   await db.collection(COLLECTIONS.skillRegistry).updateOne(
     { skill: candidate.skill },
     { $set: { skill: candidate.skill, current_version: candidate.version, promoted_by: opts.actorId, promoted_at: new Date().toISOString(), candidate_id: opts.candidateId } },
@@ -247,12 +395,13 @@ export async function pinSkillVersion(
   db: Db,
   opts: { missionId: string; skill: string; version: string; actorId: string },
 ): Promise<SkillEvolutionRecord> {
+  const { skill, version } = validateSkillVersion(opts.skill, opts.version);
   const mission = await db.collection(COLLECTIONS.missionStates).findOne({ mission_id: opts.missionId }, { projection: { mission_id: 1 } });
   if (!mission) throw new Error(`mission not found: ${opts.missionId}`);
   return record(db, {
     kind: 'pin',
-    skill: opts.skill.trim(),
-    version: opts.version.trim(),
+    skill,
+    version,
     actor_id: opts.actorId,
     mission_id: opts.missionId,
     note: 'explicit version migration for an active mission (§4.15)',

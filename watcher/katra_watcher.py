@@ -31,7 +31,7 @@ import logging
 import argparse
 from pathlib import Path
 
-from sdk_client import KatraError, make_client
+from sdk_client import KatraError, base_url_from_mcp_url, make_client
 from katra.exceptions import KatraToolError
 
 # ── Config ──────────────────────────────────────────────────────────────────
@@ -264,6 +264,12 @@ def main():
     if not api_key:
         log.error("No API key. Set KATRA_API_KEY env var, api_key in config, "
                   "or use --api-key-file/--api-key-stdin.")
+        sys.exit(1)
+
+    try:
+        base_url_from_mcp_url(mcp_url)
+    except ValueError as exc:
+        log.error(f"Unsafe MCP URL: {exc}")
         sys.exit(1)
 
     log.info(f"Katra Memory Watcher — {len(platforms)} platform(s), MCP: {mcp_url}")

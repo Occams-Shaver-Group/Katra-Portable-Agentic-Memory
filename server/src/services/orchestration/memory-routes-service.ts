@@ -922,12 +922,15 @@ export async function runCompleteDemo(body: any, _requestUrl?: string): Promise<
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
+        const denied = requireTrustedDebugCaller();
+        if (denied) return denied;
 
+        const payload = body ?? {};
+        const user_id = resolveUserId(payload.user_id);
         const {
-            user_id = DEFAULT_USER_ID,
             session_id = uuidv4(),
             message = 'Hello, I am interested in learning about machine learning algorithms'
-        } = body;
+        } = payload;
 
         console.log('🚀 Starting advanced memory system demonstration...');
 
@@ -955,7 +958,7 @@ export async function runCompleteDemo(body: any, _requestUrl?: string): Promise<
 
         // Step 2: Add to working memory
         const working_memory_id = await working_memory_service.store(
-            DEFAULT_USER_ID,
+            user_id,
             session_id,
             { user_message: message, context: 'demo_interaction' },
             { ttl_seconds: 3600 }
@@ -1097,12 +1100,14 @@ export async function getMemoryStats(caller: CallerIdentity): Promise<MemoryRout
  */
 export async function repairUserIds(body: any): Promise<MemoryRouteResult> {
     try {
-        const db = get_database();
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
+        const denied = requireTrustedDebugCaller();
+        if (denied) return denied;
 
-        const target_user_id = body.target_user_id;
+        const db = get_database();
+        const target_user_id = (body ?? {}).target_user_id;
 
         if (!target_user_id) {
             return reply({
@@ -1970,10 +1975,13 @@ export async function createTestSessionData(body: any): Promise<MemoryRouteResul
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
+        const denied = requireTrustedDebugCaller();
+        if (denied) return denied;
 
+        const payload = body ?? {};
         const db = get_database();
         const user_id = DEFAULT_USER_ID;
-        const session_id = body.session_id || `demo_session_${Date.now()}`;
+        const session_id = payload.session_id || `demo_session_${Date.now()}`;
 
         console.log('🚀 Creating test session data with session_id:', session_id);
 

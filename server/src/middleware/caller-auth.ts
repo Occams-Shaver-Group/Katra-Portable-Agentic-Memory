@@ -11,8 +11,10 @@
  * - client_keys-mapped  → untrusted identity
  * - legacy env key      → katra untrusted
  * - valid but unmapped  → 401 (rejected loudly)
- * - open-access mode    → no key configured at all: requests proceed with the
- *                         safe default caller ({ DEFAULT_USER_ID, trusted: false })
+ * - open-access mode    → no key configured at all: requests proceed ONLY with
+ *                         an explicit KATRA_ALLOW_OPEN_ACCESS=true opt-in,
+ *                         using the safe default caller
+ *                         ({ DEFAULT_USER_ID, trusted: false }); otherwise 401
  */
 
 import type { Context, Next } from 'hono';
@@ -24,7 +26,7 @@ import {
   isKatraAuthConfigured,
 } from '../kernel/auth/api-key-manager.js';
 import { getCaller, runWithCaller, type CallerIdentity } from '../kernel/auth/caller-identity.js';
-import { isMultiTenant, runWithTenant } from '../kernel/tenant/tenant-context.js';
+import { isMultiTenant, runWithSystemDb, runWithTenant } from '../kernel/tenant/tenant-context.js';
 import { resolveTenant } from '../kernel/tenant/tenant-service.js';
 
 /**
@@ -64,6 +66,8 @@ const TRUSTED_ADMIN_READ_PATHS = new Set([
   '/api/v1/admin/pubsub/topics',
   '/admin/pubsub/muted',
   '/api/v1/admin/pubsub/muted',
+  '/api/v1/ingestion-timeout',
+  '/api/v1/test-ingestion',
 ]);
 
 /**
@@ -115,9 +119,10 @@ export function createCallerAuthMiddleware(): (c: Context, next: Next) => Promis
         return c.json({ error: 'Unauthorized', message: 'API key required' }, 401);
       }
 
-      // Admin key gets full access (including tenant management).
+      // Admin key gets full access (including tenant management), explicitly
+      // scoped to the system database since there is no tenant context.
       if (validateKatraKey(token)) {
-        return proceed();
+        return runWithSystemDb(() => proceed());
       }
 
       // Resolve tenant
@@ -152,9 +157,15 @@ export function createCallerAuthMiddleware(): (c: Context, next: Next) => Promis
       return proceed();
     }
 
-    // Open access when no key is configured (local dev).
+    // Open access only with an explicit local-dev opt-in. Fail closed when
+    // no API key is configured and the operator has not opted in.
     if (!isKatraAuthConfigured()) {
-      return proceed();
+      if (process.env.KATRA_ALLOW_OPEN_ACCESS === 'true') {
+        console.warn(
+          '[auth] OPEN ACCESS MODE: no API key configured and KATRA_ALLOW_OPEN_ACCESS=true — /api/* is unauthenticated',
+        );
+        return proceed();
+      }
     }
 
     return c.json({ error: 'Unauthorized', message: 'Invalid or missing API key' }, 401);

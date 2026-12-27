@@ -31,6 +31,58 @@ export interface MCPClientOptions {
 }
 
 /**
+ * Enforce transport security: HTTPS anywhere, plain HTTP only to loopback.
+ *
+ * The API key, session id and conversation payloads travel over this
+ * connection, so cleartext HTTP to a remote host must be refused.
+ */
+function validateBaseUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new KatraError(
+      `Invalid Katra base URL ${JSON.stringify(rawUrl)}: missing or malformed scheme/hostname`,
+    );
+  }
+
+  if (!parsed.hostname) {
+    throw new KatraError(
+      `Invalid Katra base URL ${JSON.stringify(rawUrl)}: hostname is required`,
+    );
+  }
+
+  const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+  if (scheme === 'https') {
+    return parsed;
+  }
+  if (scheme !== 'http') {
+    throw new KatraError(
+      `Unsupported scheme ${JSON.stringify(parsed.protocol)} in Katra base URL; ` +
+        'use https:// (or http:// only for loopback hosts)',
+    );
+  }
+
+  let host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  const isLoopback =
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '::1' ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+
+  if (!isLoopback) {
+    throw new KatraError(
+      `Refusing to send Katra credentials over plaintext HTTP to non-loopback host ` +
+        `${JSON.stringify(parsed.hostname)}; use https:// or a loopback address`,
+    );
+  }
+  return parsed;
+}
+
+/**
  * Low-level JSON-RPC 2.0 client that speaks the MCP Streamable HTTP
  * transport protocol. Manages the `initialize` handshake, session ID
  * tracking, and SSE-based response parsing.
@@ -45,6 +97,7 @@ export class MCPClient {
   #initialized = false;
 
   constructor(options: MCPClientOptions) {
+    validateBaseUrl(options.url);
     const trimmed = options.url.replace(/\/+$/, '');
     this.#url = `${trimmed}/mcp`;
     this.#apiKey = options.apiKey;

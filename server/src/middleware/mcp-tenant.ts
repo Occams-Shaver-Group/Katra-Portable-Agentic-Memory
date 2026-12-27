@@ -9,7 +9,7 @@
  * unresolved key → rejected. Single-tenant mode is unchanged.
  */
 
-import { isMultiTenant, runWithTenant } from '../kernel/tenant/tenant-context.js';
+import { isMultiTenant, runWithSystemDb, runWithTenant } from '../kernel/tenant/tenant-context.js';
 import { resolveTenant } from '../kernel/tenant/tenant-service.js';
 import { validateKatraKey, extractPresentedKey } from '../kernel/auth/api-key-manager.js';
 
@@ -68,7 +68,10 @@ export async function withMcpTenant<T>(
     return resolution;
   }
   if (resolution.tenant === null) {
-    return { ok: true, result: await fn() };
+    // Admin key path in multi-tenant mode: explicitly system-scoped, matching
+    // REST. Single-tenant mode needs no system scope.
+    const result = isMultiTenant() ? await runWithSystemDb(fn) : await fn();
+    return { ok: true, result };
   }
   return { ok: true, result: await runWithTenant(resolution.tenant, fn) };
 }

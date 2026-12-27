@@ -83,30 +83,28 @@ export async function getMemoryDiagnostics(args: unknown): Promise<TextContent[]
 
   const db = get_database();
   const userId = resolveUserId(input.user_id);
-  const scopeFilter = userId ? await buildScopeFilter(userId) : {};
+  if (typeof userId !== 'string' || userId.trim().length === 0) {
+    return [{ type: 'text', text: '⚠️ No caller identity scope — memory diagnostics refused.' }];
+  }
+  const effectiveUserId = userId.trim();
+  const scopeFilter = await buildScopeFilter(effectiveUserId);
 
   const counts: Record<string, number> = {};
   for (const coll of ['episodic_events', 'semantic_facts', 'agent_journal_auto', 'agent_journal_manual', 'memory_missions', 'agent_state']) {
     try {
-      counts[coll] = userId
-        ? await db.collection(coll).countDocuments(scopeFilter)
-        : await db.collection(coll).estimatedDocumentCount();
+      counts[coll] = await db.collection(coll).countDocuments(scopeFilter);
     } catch { counts[coll] = 0; }
   }
 
-  const withEmbeddings = userId
-    ? await db.collection('semantic_facts').countDocuments({ ...scopeFilter, embedding: { $exists: true } })
-    : await db.collection('semantic_facts').countDocuments({ embedding: { $exists: true } });
+  const withEmbeddings = await db.collection('semantic_facts').countDocuments({ ...scopeFilter, embedding: { $exists: true } });
   const totalFacts = counts['semantic_facts'] || 1;
-  const unprocessed = userId
-    ? await db.collection('episodic_events').countDocuments({ ...scopeFilter, 'metadata.processed': { $ne: true } })
-    : await db.collection('episodic_events').countDocuments({ 'metadata.processed': { $ne: true } });
+  const unprocessed = await db.collection('episodic_events').countDocuments({ ...scopeFilter, 'metadata.processed': { $ne: true } });
   const llmStatus = llmService.getServiceStatus();
 
   const lines = [
     '## Memory Diagnostics',
     '',
-    `### Documents${userId ? ` (user: ${userId})` : ''}`,
+    `### Documents (user: ${effectiveUserId})`,
     `| Collection | Count |`,
     `|------------|-------|`,
     `| Episodic Events | ${counts['episodic_events']} |`,

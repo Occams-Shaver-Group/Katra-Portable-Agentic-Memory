@@ -29,6 +29,7 @@
 
 import { get_database } from '../../database/connection.js';
 import { ValenceTagger } from '../../kernel/affect/valence-tagger.js';
+import { isPrototypeKeyName } from './descriptor-space.js';
 
 /** The anchor the identity's arousal is normalised against (AFFECT-6). */
 export const AFFECT_ENGINE_VERSION = 'katra-affect-2';
@@ -207,6 +208,30 @@ const TRAIL_MAX = 200;
 const PERSIST_MIN_INTERVAL_MS = 1000;
 
 export type AffectStimulusSource = 'content' | 'tool_success' | 'tool_failure' | 'anomaly' | 'self_report';
+type AffectSourceKey = AffectStimulusSource | 'unknown';
+
+const AFFECT_STIMULUS_SOURCES: readonly AffectStimulusSource[] =
+  ['content', 'tool_success', 'tool_failure', 'anomaly', 'self_report'];
+const MAX_SOURCE_ID_LENGTH = 128;
+
+function normalizeStimulusSource(value: unknown): AffectSourceKey {
+  return typeof value === 'string' && (AFFECT_STIMULUS_SOURCES as readonly string[]).includes(value)
+    ? value as AffectStimulusSource
+    : 'unknown';
+}
+
+function sanitizeSourceId(value: unknown): string {
+  const text = typeof value === 'string'
+    ? value
+    : (typeof value === 'number' || typeof value === 'boolean' ? String(value) : '');
+  const trimmed = text.trim();
+  if (!trimmed) return 'unknown';
+  const bounded = trimmed.slice(0, MAX_SOURCE_ID_LENGTH);
+  return isPrototypeKeyName(trimmed) || isPrototypeKeyName(bounded)
+    || trimmed === 'prototype' || bounded === 'prototype'
+    ? 'unknown'
+    : bounded;
+}
 
 export interface AffectStimulus {
   /** -1 (negative) .. +1 (positive) */
@@ -262,7 +287,7 @@ export interface AffectStateSnapshot {
   stale: boolean;
   observations: number;
   trail: AffectPoint[];
-  sources: Partial<Record<AffectStimulusSource, number>>;
+  sources: Partial<Record<AffectSourceKey, number>>;
   /** The attribution scope, when this state belongs to a campaign rather than the identity. */
   context?: string | null;
   /** Who has been moving this state, most observations first. */
@@ -280,7 +305,7 @@ interface UserAffect {
   baseline: AffectBands;
   lastUpdate: number;
   observations: number;
-  sources: Partial<Record<AffectStimulusSource, number>>;
+  sources: Partial<Record<AffectSourceKey, number>>;
   trail: AffectPoint[];
   lastPersist: number;
   dirty: boolean;
@@ -536,12 +561,12 @@ export class AffectEngine {
           baseline: this.coerceBands(row.baseline) || { ...AFFECT_BASELINE },
           lastUpdate: Number(row.last_update_ms) || Date.now(),
           observations: Number(row.observations) || 0,
-          sources: (row.sources || {}) as UserAffect['sources'],
+          sources: this.hydrateSources(row.sources),
           trail: Array.isArray(row.trail) ? row.trail.slice(-TRAIL_MAX) : [],
           lastPersist: 0,
           dirty: false,
-          successWindows: {},
-          contributors: (row.contributors || {}) as UserAffect['contributors'],
+          successWindows: this.emptySuccessWindows(),
+          contributors: this.hydrateContributors(row.contributors),
           lastPinned: row.last_pinned?.bands
             ? { bands: this.coerceBands(row.last_pinned.bands), at: Number(row.last_pinned.at) || 0 }
             : undefined,
@@ -564,6 +589,52 @@ export class AffectEngine {
     return bands;
   }
 
+  private emptySources(): UserAffect['sources'] {
+    return Object.create(null) as UserAffect['sources'];
+  }
+
+  private emptySuccessWindows(): UserAffect['successWindows'] {
+    return Object.create(null) as UserAffect['successWindows'];
+  }
+
+  private emptyContributors(): UserAffect['contributors'] {
+    return Object.create(null) as UserAffect['contributors'];
+  }
+
+  /** Rebuild stored source counts without trusting keys inherited from Object.prototype. */
+  private hydrateSources(raw: unknown): UserAffect['sources'] {
+    const counts = this.emptySources();
+    if (!raw || typeof raw !== 'object') return counts;
+    for (const key of Object.keys(raw as Record<string, unknown>)) {
+      if (normalizeStimulusSource(key) !== key && key !== 'unknown') continue;
+      const value = Number((raw as Record<string, unknown>)[key]);
+      if (Number.isFinite(value) && value >= 0) counts[key as AffectSourceKey] = value;
+    }
+    return counts;
+  }
+
+  /** Rebuild stored contributors as a null-prototype map, dropping unsafe keys and bad values. */
+  private hydrateContributors(raw: unknown): UserAffect['contributors'] {
+    const contributors = this.emptyContributors();
+    if (!raw || typeof raw !== 'object') return contributors;
+    for (const key of Object.keys(raw as Record<string, unknown>)) {
+      if (!key || key.length > MAX_SOURCE_ID_LENGTH || isPrototypeKeyName(key) || key === 'prototype') continue;
+      const value = (raw as Record<string, unknown>)[key];
+      if (!value || typeof value !== 'object') continue;
+      const entry = value as Record<string, unknown>;
+      const observations = Number(entry.observations);
+      const successes = Number(entry.successes);
+      const lastAt = Number(entry.lastAt);
+      if (!Number.isFinite(observations) || observations < 0) continue;
+      contributors[key] = {
+        observations,
+        successes: Number.isFinite(successes) && successes >= 0 ? successes : 0,
+        lastAt: Number.isFinite(lastAt) ? lastAt : 0,
+      };
+    }
+    return contributors;
+  }
+
   private state(identity: string): UserAffect {
     let state = this.users.get(identity);
     if (!state) {
@@ -572,12 +643,12 @@ export class AffectEngine {
         baseline: { ...AFFECT_BASELINE },
         lastUpdate: Date.now(),
         observations: 0,
-        sources: {},
+        sources: this.emptySources(),
         trail: [],
         lastPersist: 0,
         dirty: false,
-        successWindows: {},
-        contributors: {},
+        successWindows: this.emptySuccessWindows(),
+        contributors: this.emptyContributors(),
       };
       this.users.set(identity, state);
     }
@@ -609,16 +680,19 @@ export class AffectEngine {
     // Per SOURCE, not per identity: one flooding process habituates against its own window instead of
     // spending the identity's shared budget, so a thousand calls from a campaign cannot drown out a
     // session that made five. Many genuine sources still add up — that is load, and load should count.
-    const window = (state.successWindows[sourceId] || []).filter(at => now - at < 60_000);
+    const existing = Object.hasOwn(state.successWindows, sourceId)
+      ? state.successWindows[sourceId]
+      : [];
+    const window = (Array.isArray(existing) ? existing : []).filter(at => now - at < 60_000);
     window.push(now);
     state.successWindows[sourceId] = window;
     const seen = Object.entries(state.successWindows)
       .filter(([id]) => id !== sourceId)
-      .map(([, times]) => times.filter(at => now - at < 60_000).length);
+      .map(([, times]) => (Array.isArray(times) ? times : []).filter(at => now - at < 60_000).length);
     if (seen.length > 24) {
       // Bound the bookkeeping: keep the wins that are still inside the window.
       for (const [id, times] of Object.entries(state.successWindows)) {
-        const live = times.filter(at => now - at < 60_000);
+        const live = (Array.isArray(times) ? times : []).filter(at => now - at < 60_000);
         if (live.length === 0) delete state.successWindows[id];
       }
     }
@@ -640,11 +714,17 @@ export class AffectEngine {
     // the same reading. Overwritten by each observation; only a fresh one is ever published.
     state.priorBands = { bands: { ...state.bands }, at: now };
 
-    const sourceId = String(stimulus.source_id || stimulus.source || 'unknown');
-    const habituated = stimulus.source === 'tool_success' ? this.habituation(state, sourceId, now) : 1;
-    const bucket = state.contributors[sourceId] || { observations: 0, successes: 0, lastAt: 0 };
+    const source = normalizeStimulusSource(stimulus.source);
+    const rawSourceId = typeof stimulus.source_id === 'string' && stimulus.source_id.length > 0
+      ? stimulus.source_id
+      : (typeof stimulus.source === 'string' && stimulus.source.length > 0 ? stimulus.source : 'unknown');
+    const sourceId = sanitizeSourceId(rawSourceId);
+    const habituated = source === 'tool_success' ? this.habituation(state, sourceId, now) : 1;
+    const bucket = Object.hasOwn(state.contributors, sourceId)
+      ? state.contributors[sourceId]
+      : { observations: 0, successes: 0, lastAt: 0 };
     bucket.observations += 1;
-    if (stimulus.source === 'tool_success') bucket.successes += 1;
+    if (source === 'tool_success') bucket.successes += 1;
     bucket.lastAt = now;
     state.contributors[sourceId] = bucket;
     const weight = clamp(Number(stimulus.weight) || 0, 0, 1) * habituated;
@@ -660,7 +740,7 @@ export class AffectEngine {
     // live on 2026-10-26: reporting 0.10 moved the readout 0.796 -> 0.822, and reporting 0.62 moved
     // it 0.779 -> 0.951. See `selfReportTarget`.
     let step: AffectBands;
-    if (stimulus.source === 'self_report') {
+    if (source === 'self_report') {
       const target = selfReportTarget(state.bands, valence, arousal, state.baseline);
       step = { delta: 0, theta: 0, alpha_l: 0, alpha_r: 0, beta: 0, gamma: 0 };
       for (const band of AFFECT_BANDS) step[band] = weight * (target[band] - state.bands[band]);
@@ -705,7 +785,8 @@ export class AffectEngine {
     }
 
     state.observations += 1;
-    state.sources[stimulus.source] = (state.sources[stimulus.source] || 0) + 1;
+    const sourceCount = Object.hasOwn(state.sources, source) ? Number(state.sources[source]) || 0 : 0;
+    state.sources[source] = sourceCount + 1;
     this.recordTrail(state, now);
     state.dirty = true;
     void this.persist(key, state);

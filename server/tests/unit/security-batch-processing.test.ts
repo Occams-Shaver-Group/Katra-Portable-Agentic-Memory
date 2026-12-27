@@ -234,7 +234,7 @@ describe('security: skill refinement prompt delimiting and validation', () => {
     expect(capturedPrompt).not.toContain('<bad>');
   });
 
-  it('writes a validated refined skill after backing up the original', async () => {
+  it('stages a validated refinement candidate without overwriting the live skill', async () => {
     const svc = SkillRefinementService.get_instance();
     const skillDir = path.join(root, 'operational', 'my-skill');
     fs.mkdirSync(skillDir, { recursive: true });
@@ -258,13 +258,25 @@ describe('security: skill refinement prompt delimiting and validation', () => {
       content: original,
     });
     h.loader.getSkillFilePath.mockReturnValue(skillFile);
-    h.generateResponse.mockResolvedValue(validSkill('my-skill'));
+    h.generateResponse.mockResolvedValue(
+      validSkill('my-skill')
+        .replace('status: candidate', 'status: stable')
+        .replace('confidence: 0.7', 'confidence: 0.99'),
+    );
 
     const result = await svc.refineSkill('my-skill');
 
     expect(result.success).toBe(true);
-    expect(fs.existsSync(skillFile + '.bak')).toBe(true);
-    expect(fs.readFileSync(skillFile, 'utf-8')).toContain('name: my-skill');
+    const candidatePath = skillFile + '.candidate';
+    expect(result.newPath).toBe(candidatePath);
+    expect(fs.existsSync(candidatePath)).toBe(true);
+    expect(fs.readFileSync(skillFile, 'utf-8')).toBe(original);
+    expect(fs.existsSync(skillFile + '.bak')).toBe(false);
+    const candidate = fs.readFileSync(candidatePath, 'utf-8');
+    expect(candidate).toContain('name: my-skill');
+    expect(candidate).toContain('status: candidate');
+    expect(candidate).toContain('confidence: 0.5');
+    expect(candidate).not.toContain('status: stable');
   });
 });
 

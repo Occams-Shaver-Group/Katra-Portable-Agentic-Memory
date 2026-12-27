@@ -209,9 +209,12 @@ class CrossSessionIntegrator {
     for (const node of results) {
       enrichedResults.push(node as unknown as KnowledgeNode);
       
-      // Get one level of connected nodes
+      // Get one level of connected nodes, keeping only the caller's own nodes
       const connected = await this.memoryManager.get_connected_nodes(node.id, 1);
-      enrichedResults.push(...connected.slice(0, 2)); // Max 2 connected per node
+      const ownConnected = (Array.isArray(connected) ? connected : [])
+        .filter((n: any) => n && n.user_id === context.userId)
+        .slice(0, 2); // Max 2 connected per node
+      enrichedResults.push(...ownConnected);
     }
 
     return enrichedResults.slice(0, context.maxResultsPerType);

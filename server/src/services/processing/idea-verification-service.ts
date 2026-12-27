@@ -273,7 +273,7 @@ export interface RecordFailureSignatureArgs {
   seedId?: string | null;
   operator?: string | null;
   detail?: string | null;
-  caller?: CallerIdentity;
+  caller: CallerIdentity;
   now?: () => string;
 }
 
@@ -326,8 +326,11 @@ export async function recordFailureSignature(
   const userId = typeof args?.userId === 'string' ? args.userId.trim() : '';
   const missionId = typeof args?.missionId === 'string' ? args.missionId.trim() : '';
   if (!userId || !missionId) return refuse('invalid_args', 'userId and missionId are required');
-  if (args.caller && !args.caller.trusted && args.caller.user_id !== userId) {
-    return refuse('untrusted_caller', `caller '${args.caller.user_id}' may not record a signature for '${userId}'`);
+  if (!args.caller || (!args.caller.trusted && args.caller.user_id !== userId)) {
+    return refuse(
+      'untrusted_caller',
+      `caller '${args.caller?.user_id ?? '(none)'}' may not record a signature for '${userId}'`,
+    );
   }
   const raw = typeof args.signature === 'string' ? args.signature : '';
   if (raw.length > 128) {

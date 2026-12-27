@@ -388,7 +388,11 @@ export function extractPresentedKey(
 
 /** Register a client-key hash → identity mapping in the in-memory map. */
 export function registerClientKeyIdentity(hash: string, user_id: string): void {
-  clientKeyIdentities.set(hash, { user_id, trusted: false });
+  if (typeof hash !== 'string' || typeof user_id !== 'string') return;
+  const normalizedHash = hash.trim();
+  const normalizedUserId = user_id.trim();
+  if (!normalizedHash || !normalizedUserId) return;
+  clientKeyIdentities.set(normalizedHash, { user_id: normalizedUserId, trusted: false });
 }
 
 /** Clear the in-memory client-key identity map (reload + tests). */
@@ -409,19 +413,7 @@ export interface ClientKeyRecord {
   created_at: string;
 }
 
-/**
- * The legacy key hash that maps to katra: the current MCP env key hash when
- * plaintext is available, otherwise the persisted validator hash from
- * ensureApiKeys() (both describe the same legacy key).
- */
-function resolveLegacyKeyHash(): string | null {
-  const legacyPlaintext = process.env.MCP_API_KEY || process.env.ADMIN_API_KEY || '';
-  if (legacyPlaintext) return hashApiKey(legacyPlaintext);
-  if (validators?.mcpHash) return validators.mcpHash;
-  return null;
-}
-
-/** Legacy env key hashes (MCP_API_KEY / ADMIN_API_KEY / BACKUP_MCP_KEYS). */
+/** Legacy MCP key hashes (MCP_API_KEY / ADMIN_API_KEY / BACKUP_MCP_KEYS). */
 function getLegacyEnvKeyHashes(): Set<string> {
   const hashes = new Set<string>();
   for (const envName of ['MCP_API_KEY', 'ADMIN_API_KEY', 'BACKUP_MCP_KEYS']) {
@@ -434,10 +426,36 @@ function getLegacyEnvKeyHashes(): Set<string> {
 }
 
 /**
+ * All hashes of retired shared MCP keys: env vars, the current MCP validator
+ * hash, and the persisted generated_api_keys MCP hash. Any client_keys record
+ * carrying one of these hashes is a legacy local-identity mapping and must be
+ * revoked.
+ */
+async function getLegacyMcpKeyHashes(db: ReturnType<typeof get_database>): Promise<Set<string>> {
+  const hashes = getLegacyEnvKeyHashes();
+  if (validators?.mcpHash) hashes.add(validators.mcpHash);
+  try {
+    const stored = await db
+      .collection('system_settings')
+      .findOne<{ value?: Record<string, string> }>({ key: 'generated_api_keys' });
+    const value = stored?.value;
+    if (value?.mcp_api_key_hash) hashes.add(value.mcp_api_key_hash);
+    if (value?.mcp_api_key) hashes.add(hashApiKey(value.mcp_api_key));
+  } catch {
+    // generated_api_keys is optional — env/validator hashes still apply.
+  }
+  return hashes;
+}
+
+/**
  * Provision the system_settings.client_keys entries at boot.
  *
- * - local identity (KATRA_USER_ID, default 'katra'): mapped to the legacy
- *   env key hash (no new key).
+ * - No record is provisioned for the local identity: loopback callers and the
+ *   admin key (`KATRA_API_KEY`) authenticate as the trusted local identity
+ *   directly. Retired shared MCP keys (`MCP_API_KEY` / `ADMIN_API_KEY` /
+ *   `BACKUP_MCP_KEYS` and the persisted generated MCP hash) are never mapped
+ *   to an identity; any stored record matching one is dropped and the cleaned
+ *   list persisted so pre-cutover mappings are revoked at boot.
  * - additional identities declared in `KATRA_EXTRA_IDENTITIES` (comma-
  *   separated `user_id:Display Name` pairs): freshly generated once,
  *   plaintext printed once to the console, sha256 hash only in the database.
@@ -488,25 +506,21 @@ export async function ensureClientKeys(options: {
 
     const coll = db.collection(collection);
     const stored = await coll.findOne<{ value?: ClientKeyRecord[] }>({ key: settingsKey });
-    const records: ClientKeyRecord[] = Array.isArray(stored?.value)
-      ? stored.value.filter(r => r && typeof r.key_hash === 'string' && typeof r.user_id === 'string')
-      : [];
+    const rawRecords = Array.isArray(stored?.value) ? stored.value : [];
+    const legacyHashes = await getLegacyMcpKeyHashes(db);
+    const records: ClientKeyRecord[] = [];
+    for (const r of rawRecords) {
+      if (!r || typeof r.key_hash !== 'string' || typeof r.user_id !== 'string') continue;
+      const key_hash = r.key_hash.trim();
+      const user_id = r.user_id.trim();
+      if (!key_hash || !user_id) continue;
+      if (legacyHashes.has(key_hash)) continue;
+      records.push({ ...r, key_hash, user_id });
+    }
     const byUser = new Map<string, ClientKeyRecord>(records.map(r => [r.user_id, r]));
 
-    let changed = false;
+    let changed = records.length !== rawRecords.length;
     const now = new Date().toISOString();
-
-    // Local identity → legacy env key hash (no plaintext key generated).
-    const legacyHash = resolveLegacyKeyHash();
-    if (legacyHash && !byUser.has(LOCAL_IDENTITY_ID)) {
-      records.push({
-        key_hash: legacyHash,
-        user_id: LOCAL_IDENTITY_ID,
-        display_name: LOCAL_IDENTITY_ID.charAt(0).toUpperCase() + LOCAL_IDENTITY_ID.slice(1),
-        created_at: now,
-      });
-      changed = true;
-    }
 
     // Extra identities from the deployment environment (KATRA_EXTRA_IDENTITIES)
     // → freshly generated keys (printed once below).

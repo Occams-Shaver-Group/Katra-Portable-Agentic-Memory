@@ -32,11 +32,13 @@ Example
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -63,6 +65,49 @@ def _next_id() -> int:
     global _ID_COUNTER
     _ID_COUNTER += 1
     return _ID_COUNTER
+
+
+def _validate_base_url(url: str) -> str:
+    """Enforce transport security: HTTPS anywhere, plain HTTP only to loopback.
+
+    The API key, MCP session id and full conversation transcripts travel over
+    this connection, so cleartext HTTP to a remote host is refused unless the
+    caller fixes the URL. Raises ``ValueError`` with a clear message.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Katra base URL is required")
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise ValueError(f"Invalid Katra base URL: {exc}") from exc
+    scheme = parsed.scheme.lower()
+    if not scheme:
+        raise ValueError(
+            "Katra base URL must include a scheme (https:// anywhere, "
+            "or http:// only for loopback hosts)"
+        )
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"Unsupported scheme {parsed.scheme!r} in Katra base URL; "
+            "use https:// (or http:// only for loopback hosts)"
+        )
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("Katra base URL must include a non-empty hostname")
+    if scheme == "https":
+        return url
+    host = hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return url
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return url
+    except ValueError:
+        pass
+    raise ValueError(
+        f"Refusing to send Katra credentials over plaintext HTTP to "
+        f"non-loopback host {hostname!r}; use https:// or a loopback address"
+    )
 
 
 class KatraMCPClient:
@@ -107,6 +152,7 @@ class KatraMCPClient:
         verify: bool | str = True,
     ) -> None:
         # Normalise base URL — strip trailing slash so we can append /mcp cleanly.
+        _validate_base_url(url)
         self._base_url: str = url.rstrip("/")
         self._api_key: str | None = api_key
         self._timeout: float = timeout

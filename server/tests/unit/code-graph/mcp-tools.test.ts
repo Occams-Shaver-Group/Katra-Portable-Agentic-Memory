@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { MongoClient } from 'mongodb';
 import {
   ScanCodebaseInput,
@@ -27,6 +27,7 @@ import {
   handleSyncCodeGraph,
   handleCodeGraphStatus,
 } from '../../../src/mcp-server.js';
+import { runWithCaller } from '../../../src/kernel/auth/caller-identity.js';
 import {
   close_connection,
   connect_to_mongodb,
@@ -178,21 +179,28 @@ describe('mcp-server wiring for the code-graph tools', () => {
 
 describe('code-graph MCP handlers — disconnected guard', () => {
   const disconnectedRoot = '/repos/irrelevant';
+  const trustedCaller = { user_id: 'operator', trusted: true };
 
   it('scan_codebase returns a disconnected warning without a DB', async () => {
-    const content = await handleScanCodebase({ root: disconnectedRoot });
+    const content = await runWithCaller(trustedCaller, () =>
+      handleScanCodebase({ root: disconnectedRoot }),
+    );
     expect(content).toHaveLength(1);
     expect(content[0]).toEqual({ type: 'text', text: '⚠️ MongoDB disconnected.' });
   });
 
   it('sync_code_graph returns a disconnected warning without a DB', async () => {
-    const content = await handleSyncCodeGraph({ root: disconnectedRoot });
+    const content = await runWithCaller(trustedCaller, () =>
+      handleSyncCodeGraph({ root: disconnectedRoot }),
+    );
     expect(content).toHaveLength(1);
     expect(content[0]).toEqual({ type: 'text', text: '⚠️ MongoDB disconnected.' });
   });
 
   it('code_graph_status returns a disconnected warning without a DB', async () => {
-    const content = await handleCodeGraphStatus({ root: disconnectedRoot });
+    const content = await runWithCaller(trustedCaller, () =>
+      handleCodeGraphStatus({ root: disconnectedRoot }),
+    );
     expect(content).toHaveLength(1);
     expect(content[0]).toEqual({ type: 'text', text: '⚠️ MongoDB disconnected.' });
   });
@@ -222,6 +230,9 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
     return mkdtemp(join(tmpdir(), prefix));
   }
 
+  const asOperator = <T,>(fn: () => Promise<T>): Promise<T> =>
+    runWithCaller({ user_id: 'operator', trusted: true }, fn);
+
   it('scan_codebase classifies a fresh fixture as added and performs no writes', async () => {
     const root = await makeFixtureRoot('katra-f4-scan-');
     try {
@@ -230,11 +241,11 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
       await writeFile(join(root, 'util.py'), 'def add(a, b):\n    return a + b\n');
       await writeFile(join(root, 'README.md'), '# fixture\n');
 
-      const content = await handleScanCodebase({ root });
+      const content = await asOperator(() => handleScanCodebase({ root }));
       expect(content).toHaveLength(1);
       expect(content[0].type).toBe('text');
       const text = content[0].text;
-      expect(text).toContain(`## Codebase Scan: ${root}`);
+      expect(text).toContain(`## Codebase Scan: ${basename(root)}`);
       expect(text).toContain('**Total files:** 3');
       expect(text).toContain('**Added:** 3');
       expect(text).toContain('**Modified:** 0');
@@ -284,7 +295,7 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
       await store.saveManifest(root, seededState);
 
       // Second scan: nothing changed.
-      const unchanged = await handleScanCodebase({ root });
+      const unchanged = await asOperator(() => handleScanCodebase({ root }));
       const unchangedText = unchanged[0].text;
       expect(unchangedText).toContain('**Unchanged:** 3');
       expect(unchangedText).toContain('**Added:** 0');
@@ -293,7 +304,7 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
       await writeFile(join(root, 'b.py'), 'x = 2\n');
       await rm(join(root, 'c.md'));
 
-      const content = await handleScanCodebase({ root });
+      const content = await asOperator(() => handleScanCodebase({ root }));
       const text = content[0].text;
       expect(text).toContain('**Modified:** 1');
       expect(text).toContain('**Deleted:** 1');
@@ -324,7 +335,7 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
       );
       await writeFile(join(root, 'notes.md'), '# notes\n');
 
-      const content = await handleSyncCodeGraph({ root });
+      const content = await asOperator(() => handleSyncCodeGraph({ root }));
       expect(content).toHaveLength(1);
       expect(content[0].type).toBe('text');
       const text = content[0].text;
@@ -360,7 +371,7 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
         .toArray();
       expect(edges.length).toBeGreaterThan(0);
 
-      const status = await handleCodeGraphStatus({ root });
+      const status = await asOperator(() => handleCodeGraphStatus({ root }));
       const statusText = status[0].text;
       expect(statusText).toContain(`**Nodes:** ${nodes.length}`);
       expect(statusText).toContain(`**Edges:** ${edges.length}`);
@@ -375,14 +386,18 @@ describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', (
   });
 
   it('sync_code_graph wraps handler failures in an error text content', async () => {
-    const content = await handleSyncCodeGraph({ root: '/tmp/katra-f4-definitely-missing' });
+    const content = await asOperator(() =>
+      handleSyncCodeGraph({ root: '/tmp/katra-f4-definitely-missing' }),
+    );
     expect(content).toHaveLength(1);
     expect(content[0].type).toBe('text');
     expect(content[0].text).toContain('❌ Code graph sync failed');
   });
 
   it('code_graph_status reports never synced for an unknown root', async () => {
-    const content = await handleCodeGraphStatus({ root: '/tmp/katra-f4-never-synced-root' });
+    const content = await asOperator(() =>
+      handleCodeGraphStatus({ root: '/tmp/katra-f4-never-synced-root' }),
+    );
     expect(content).toHaveLength(1);
     const text = content[0].text;
     expect(text).toContain('**Nodes:** 0');

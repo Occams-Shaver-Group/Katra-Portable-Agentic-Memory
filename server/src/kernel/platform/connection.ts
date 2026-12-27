@@ -1,7 +1,12 @@
 import { MongoClient, Db } from 'mongodb';
 import { createHash } from 'crypto';
 import { runDatabaseMigrations } from '../bootstrap/migrations.js';
-import { getTenantContext, isMultiTenant } from '../tenant/tenant-context.js';
+import {
+  getTenantContext,
+  isMultiTenant,
+  isSystemDbContext,
+  runWithSystemDb,
+} from '../tenant/tenant-context.js';
 
 /**
  * MongoDB Atlas enforces a max database name length of 38 bytes on some tiers.
@@ -90,16 +95,18 @@ export const connect_to_mongodb = async (): Promise<Db | null> => {
     });
 
     await client.connect();
-    database = client.db(database_name);
+    const connectedDatabase = client.db(database_name);
+    database = connectedDatabase;
     isConnected = true;
     connectionError = null;
     console.log('✅ Successfully connected to MongoDB Atlas');
     console.log('🗄️ Database ready:', database_name);
 
-    // Run migrations / index management consistently on startup
-    await runDatabaseMigrations(database);
+    // Run migrations / index management consistently on startup. Migrations
+    // are an explicit system operation (no tenant context in multi-tenant mode).
+    await runWithSystemDb(() => runDatabaseMigrations(connectedDatabase));
 
-    return database;
+    return connectedDatabase;
   } catch (error) {
     const errMsg = (error as Error).message;
 
@@ -132,13 +139,14 @@ export const connect_to_mongodb = async (): Promise<Db | null> => {
         });
 
         await client.connect();
-        database = client.db(database_name);
+        const fallbackDatabase = client.db(database_name);
+        database = fallbackDatabase;
         isConnected = true;
         connectionError = null;
         console.log('✅ Successfully connected to MongoDB via fallback URI');
         console.log('🗄️ Database ready:', database_name);
-        await runDatabaseMigrations(database);
-        return database;
+        await runWithSystemDb(() => runDatabaseMigrations(fallbackDatabase));
+        return fallbackDatabase;
       } catch (fallbackError) {
         console.warn('⚠️  Fallback MongoDB connection also failed');
       }
@@ -160,11 +168,18 @@ export const get_database = (): Db => {
   if (!client) {
     throw new Error('Database not connected. Call connect_to_mongodb() first.');
   }
-  // Multi-tenant: return the tenant's database if in a tenant context
+  // Multi-tenant: return the tenant's database if in a tenant context.
+  // Fail closed when no context is available unless the current async scope
+  // explicitly opted into system-database access.
   if (isMultiTenant()) {
     const ctx = getTenantContext();
     if (ctx) {
       return client.db(ctx.database_name);
+    }
+    if (!isSystemDbContext()) {
+      throw new Error(
+        'Tenant context missing in multi-tenant mode: get_database() requires runWithTenant() or an explicit system-database scope',
+      );
     }
   }
   if (!database) {

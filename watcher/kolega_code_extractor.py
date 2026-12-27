@@ -26,7 +26,7 @@ import argparse
 from pathlib import Path
 from typing import Optional
 
-from sdk_client import KatraError, make_client
+from sdk_client import KatraError, base_url_from_mcp_url, make_client
 
 DEFAULT_SESSIONS_DIR = os.path.expanduser(
     "~/Library/Application Support/kolega-code/sessions"
@@ -332,6 +332,12 @@ def main():
 
     if not args.api_key:
         log.error("No API key. Set KATRA_API_KEY env var or --api-key.")
+        sys.exit(1)
+
+    try:
+        base_url_from_mcp_url(args.mcp_url)
+    except ValueError as exc:
+        log.error(f"Unsafe MCP URL: {exc}")
         sys.exit(1)
 
     include_thinking = args.include_thinking and not args.exclude_thinking

@@ -111,13 +111,13 @@ describe('skill evolution gates — candidate → replay → canary → promotio
     seedHistoricalUsage('mission-state-management', { negativeRate: 0.2 });
     controlledMission('p8ctl_canary_target');
     const cand = await proposeSkillCandidate(FAKE_DB, {
-      skill: 'mission-state-management', version: '1.3.0', note: 'better checkpoint compaction', actorId: 'operator',
+      skill: 'mission-state-management', version: '1.3.0', note: 'better checkpoint compaction', actorId: 'proposer-agent',
     });
     const replay = await runSkillReplay(FAKE_DB, { candidateId: cand.candidate_id!, actorId: 'operator' });
     expect(replay.verdict).toBe('pass');
-    await startSkillCanary(FAKE_DB, { candidateId: cand.candidate_id!, missionId: 'p8ctl_canary_target', actorId: 'operator' });
-    await completeSkillCanary(FAKE_DB, { candidateId: cand.candidate_id!, outcome: 'ok', actorId: 'operator' });
-    const promotion = await promoteSkillVersion(FAKE_DB, { candidateId: cand.candidate_id!, actorId: 'operator' });
+    await startSkillCanary(FAKE_DB, { candidateId: cand.candidate_id!, missionId: 'p8ctl_canary_target', actorId: 'canary-starter' });
+    await completeSkillCanary(FAKE_DB, { candidateId: cand.candidate_id!, outcome: 'ok', actorId: 'canary-completer' });
+    const promotion = await promoteSkillVersion(FAKE_DB, { candidateId: cand.candidate_id!, actorId: 'release-approver' });
     expect(promotion.kind).toBe('promotion');
     const registry = FAKE_DB.collection('skill_registry').docs;
     expect(registry.length).toBe(1);
@@ -144,11 +144,11 @@ describe('skill evolution gates — candidate → replay → canary → promotio
   it('promotion without canary evidence is REFUSED and recorded — replay alone is not enough (§4.12)', async () => {
     seedHistoricalUsage('epistemic-ledger', { negativeRate: 0 });
     const cand = await proposeSkillCandidate(FAKE_DB, {
-      skill: 'epistemic-ledger', version: '2.0.0', note: 'replay but no canary', actorId: 'operator',
+      skill: 'epistemic-ledger', version: '2.0.0', note: 'replay but no canary', actorId: 'proposer-agent',
     });
     const replay = await runSkillReplay(FAKE_DB, { candidateId: cand.candidate_id!, actorId: 'operator' });
     expect(replay.verdict).toBe('pass');
-    await expect(promoteSkillVersion(FAKE_DB, { candidateId: cand.candidate_id!, actorId: 'operator' }))
+    await expect(promoteSkillVersion(FAKE_DB, { candidateId: cand.candidate_id!, actorId: 'release-approver' }))
       .rejects.toThrow(/no completed ok-canary/);
     const refusal = FAKE_DB.collection('skill_evolution').docs.find((r: any) => r.kind === 'refusal');
     expect(refusal.note).toContain('no completed ok-canary');
@@ -158,23 +158,23 @@ describe('skill evolution gates — candidate → replay → canary → promotio
     // One historical mission only -> replay 'insufficient'.
     seedHistoricalUsage('cognitive-baton', { missions: 1, negativeRate: 0 });
     const single = await proposeSkillCandidate(FAKE_DB, {
-      skill: 'cognitive-baton', version: '1.1.0', note: 'one good run', actorId: 'operator',
+      skill: 'cognitive-baton', version: '1.1.0', note: 'one good run', actorId: 'proposer-agent',
     });
     const r1 = await runSkillReplay(FAKE_DB, { candidateId: single.candidate_id!, actorId: 'operator' });
     expect(r1.verdict).toBe('insufficient');
-    await expect(promoteSkillVersion(FAKE_DB, { candidateId: single.candidate_id!, actorId: 'operator' }))
+    await expect(promoteSkillVersion(FAKE_DB, { candidateId: single.candidate_id!, actorId: 'release-approver' }))
       .rejects.toThrow(/no replay evidence/);
 
     // Enough usage but recorded negative outcomes above the threshold -> 'fail'.
     FAKE_DB.reset();
     seedHistoricalUsage('cognitive-baton', { missions: 4, negativeRate: 0.75 });
     const reg = await proposeSkillCandidate(FAKE_DB, {
-      skill: 'cognitive-baton', version: '1.2.0', note: 'regressing', actorId: 'operator',
+      skill: 'cognitive-baton', version: '1.2.0', note: 'regressing', actorId: 'proposer-agent',
     });
     const r2 = await runSkillReplay(FAKE_DB, { candidateId: reg.candidate_id!, actorId: 'operator' });
     expect(r2.verdict).toBe('fail');
     expect(r2.detail.negative_rate).toBe(0.75);
-    await expect(startSkillCanary(FAKE_DB, { candidateId: reg.candidate_id!, missionId: 'm_x', actorId: 'operator' }))
+    await expect(startSkillCanary(FAKE_DB, { candidateId: reg.candidate_id!, missionId: 'm_x', actorId: 'canary-starter' }))
       .rejects.toThrow(/canary refused: replay verdict fail/);
   });
 

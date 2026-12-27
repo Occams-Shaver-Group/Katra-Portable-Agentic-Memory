@@ -259,8 +259,8 @@ export class AnomalyDetectionService {
 
     const embeddingDoc = await db.collection(record.memory_type === 'episodic' ? 'episodic_events' : 'semantic_facts').findOne(
       record.memory_type === 'episodic'
-        ? { id: memoryId }
-        : { _id: this.tryObjectId(memoryId) || memoryId }
+        ? { id: memoryId, user_id: userId }
+        : { _id: this.tryObjectId(memoryId) || memoryId, user_id: userId }
     );
 
     if (!embeddingDoc || !embeddingDoc.embedding) return ageDays > 14;

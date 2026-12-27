@@ -10,7 +10,7 @@ It generates `.env` with real secrets (Mongo and MinIO credentials), brings the 
 
 ## Authentication & Identity
 
-Katra resolves **who is calling** from the API key presented on each request — via the `X-MCP-Auth` header, `Authorization: Bearer ...`, or the `?token=` URL parameter — never from client self-report. Identity records map SHA-256 key hashes to `user_id`s in MongoDB `system_settings.client_keys`. Plaintext keys exist only in the one-time console output at generation time.
+Katra resolves **who is calling** from the API key presented on each request — via headers only (`X-MCP-Auth`, `Authorization: Bearer ...`); query-string tokens such as `?token=` are not accepted — never from client self-report. Identity records map SHA-256 key hashes to `user_id`s in MongoDB `system_settings.client_keys`. Plaintext keys exist only in the one-time console output at generation time.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -21,13 +21,17 @@ Katra resolves **who is calling** from the API key presented on each request —
 
 **Client key provisioning**: at boot, `ensureClientKeys()` idempotently provisions `system_settings.client_keys`:
 
-- The machine's own identity — mapped to the legacy env-key hash (no new key generated)
+- The local identity is not provisioned in `client_keys` — loopback callers and the admin key (`KATRA_API_KEY`) authenticate as the trusted local identity directly, and retired legacy MCP keys are never mapped to it. Any stored record whose key hash matches a retired legacy MCP key is dropped and the cleaned list persisted at boot
 - Each additional identity — freshly generated **once**; plaintext is printed exactly once in the "Client keys (identity separation)" block of the server log; only SHA-256 hashes are stored in the database
 - Optional tool actors — write team memory only and are never allocated autonomous tasks
 
 **Key storage**: Only SHA-256 hashes are persisted to MongoDB `system_settings`. Validation hashes the incoming token and compares against the stored digest using constant-time comparison — the database never holds a value that grants API access directly.
 
 **Key auto-generation**: If `KATRA_API_KEY` is unset, Katra generates a 256-bit random key on first boot, prints it to `docker logs`, and persists the hash. Subsequent restarts reuse the stored hash.
+
+**Open access**: If no API key is configured, `/api/*` fails closed with 401 unless the operator explicitly sets `KATRA_ALLOW_OPEN_ACCESS=true` (local development only; logs a prominent open-access warning).
+
+**Debug endpoints**: `KATRA_ENABLE_DEBUG_ENDPOINTS=true` exposes developer diagnostics that read/write across identities and must **never** be enabled in production. When enabled, the debug handlers additionally require a trusted caller (admin key or loopback) and reject untrusted callers with 403.
 
 ### Endpoints
 

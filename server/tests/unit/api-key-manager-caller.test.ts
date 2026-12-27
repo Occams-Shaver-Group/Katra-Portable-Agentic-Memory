@@ -2,7 +2,7 @@
  * Unit tests: resolveCallerIdentity (F1 — caller-bound identities)
  *
  * Covers the four contract cases: loopback (trusted katra), key mapped in
- * client_keys (untrusted), legacy env keys (untrusted katra), and
+ * client_keys (untrusted), legacy env keys (rejected), and
  * valid-but-unmapped keys (null → rejected).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';

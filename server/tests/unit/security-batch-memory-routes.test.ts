@@ -130,9 +130,11 @@ describe('runCompleteDemo — no Host-derived outbound fetch (SSRF)', () => {
     });
     vi.stubGlobal('fetch', fetchSpy);
 
-    const result = await runCompleteDemo(
-      { user_id: 'alice', session_id: 'sess-1', message: 'hello demo' },
-      'http://169.254.169.254/latest/api/v1/memory/demo/complete',
+    const result = await runWithCaller({ user_id: 'alice', trusted: true, resolved: true }, () =>
+      runCompleteDemo(
+        { user_id: 'alice', session_id: 'sess-1', message: 'hello demo' },
+        'http://169.254.169.254/latest/api/v1/memory/demo/complete',
+      ),
     );
 
     expect(result.status).toBe(200);

@@ -19,12 +19,12 @@ or `X-MCP-Auth: <your-api-key>`.
 - **Admin key** (`KATRA_API_KEY`) → the trusted machine identity.
 - **Client key** (mapped in `system_settings.client_keys`) → that identity, untrusted — writes are pinned to the caller's own `user_id`; per-endpoint `user_id` parameters are documented below.
 - **Valid but unmapped key** → **401**, loudly. No silent fallback to a default identity.
-- **Legacy env keys** (`MCP_API_KEY`, `BACKUP_MCP_KEYS`) were retired after the identity-separation cutover (2026-08-21) and no longer authenticate as REST credentials; only keys with an identity mapping in `client_keys` (or the admin key) are accepted. If no key is configured at all, the API runs in open-access mode (local dev only).
+- **Legacy env keys** (`MCP_API_KEY`, `BACKUP_MCP_KEYS`) were retired after the identity-separation cutover (2026-08-21) and no longer authenticate as REST credentials; only keys with an identity mapping in `client_keys` (or the admin key) are accepted. If no key is configured at all, `/api/*` fails closed with **401** unless the operator explicitly sets `KATRA_ALLOW_OPEN_ACCESS=true` for local development (which logs a prominent warning).
 
 API keys are stored as **SHA-256 hashes** in MongoDB (`system_settings.generated_api_keys`, `system_settings.client_keys`) — plaintext keys never touch the database. Client keys for additional identities are generated once at boot and their plaintext printed once in the server log. Timing-safe comparison is used for all key validation.
 
 **No-auth endpoints** (caller identity is still resolved, but no key is required):
-`/api/v1/health`, `/api/v1/admin/dashboard-stats`, `/api/v1/admin/pubsub/presence`, `/api/v1/admin/pubsub/topics`, `/api/v1/admin/pubsub/muted`, `/api/v1/admin/personality/profiles` (static profile catalogue — names no identity), and `GET /api/v1/admin/identity` (caller's own record).
+`/api/v1/health`, `/api/v1/admin/personality/profiles` (static profile catalogue — names no identity), and `GET /api/v1/admin/identity` (caller's own record). Deployment-wide reads (`/api/v1/admin/dashboard-stats` and `/api/v1/admin/pubsub/*`) require an authenticated **trusted** caller (admin key or loopback) and reject untrusted client keys.
 
 **Caller-scoped** (require an authenticated caller — admin key or a resolved client key; untrusted caller keys are pinned to their own identity/scope): `GET /api/v1/admin/memory-search` — an admin/trusted key may search across users (honoring `user_id` when supplied); a normal caller key has any `user_id` parameter ignored and only sees its own/scope-scoped memories.
 

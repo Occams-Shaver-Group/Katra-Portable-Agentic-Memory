@@ -128,7 +128,7 @@ class SemanticIndexer {
       const conceptClusters = this.buildConceptClusters(enhancedMatches);
       
       // Build entity connections
-      const entityConnections = await this.buildEntityConnections(enhancedMatches);
+      const entityConnections = await this.buildEntityConnections(enhancedMatches, context.userId);
 
       // Sort by relevance
       const sortedMatches = this.rankByRelevance(enhancedMatches, context);
@@ -343,9 +343,12 @@ class SemanticIndexer {
     for (const node of results) {
       expandedResults.push(node);
       
-      // Get connected nodes
+      // Get connected nodes, keeping only nodes owned by the calling user
       const connected = await this.memoryManager.get_connected_nodes(node.id, 1);
-      expandedResults.push(...connected.slice(0, 2));
+      const ownConnected = (Array.isArray(connected) ? connected : [])
+        .filter((n: any) => n && n.user_id === context.userId)
+        .slice(0, 2);
+      expandedResults.push(...ownConnected);
     }
 
     return expandedResults.map(result => this.convertToSemanticMatch(
@@ -567,7 +570,7 @@ class SemanticIndexer {
   /**
    * Build entity connections from knowledge graph
    */
-  private async buildEntityConnections(matches: SemanticMatch[]): Promise<EntityConnection[]> {
+  private async buildEntityConnections(matches: SemanticMatch[], userId: string): Promise<EntityConnection[]> {
     const db = get_database();
     const entityCounts = new Map<string, number>();
     
@@ -589,11 +592,17 @@ class SemanticIndexer {
     
     for (const entity of topEntities) {
       try {
-        // Find related entities in knowledge graph
+        // Escape user-derived entity text and bound its length so it cannot
+        // inject regex metacharacters or a catastrophic pattern.
+        const escapedEntity = entity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 100);
+        // Find related entities in knowledge graph, scoped to the caller.
         const relatedNodes = await db.collection('knowledge_relationships').aggregate([
-          { $match: { $or: [
-            { 'from_id': { $regex: entity, $options: 'i' } },
-            { 'to_id': { $regex: entity, $options: 'i' } }
+          { $match: { $and: [
+            { user_id: userId },
+            { $or: [
+              { 'from_id': { $regex: escapedEntity, $options: 'i' } },
+              { 'to_id': { $regex: escapedEntity, $options: 'i' } }
+            ]}
           ]}},
           { $group: {
             _id: '$relationship_type',
