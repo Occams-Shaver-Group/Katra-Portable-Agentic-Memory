@@ -3,6 +3,7 @@
 Fully mocked: FakeCtx returns canned outputs; no real commands run.
 """
 import os
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -76,9 +77,12 @@ class TestFwRestore(_RootCase):
                     "/usr/local/sbin/net-agent-fw-restore.sh": ok()})
                 r = run_skill("s15_fw_restore", ctx)
                 self.assertEqual(r["status"], "ok")
-                # restore-target file written, wrapper invoked elevated
-                writes = [c for c in ctx.calls if c[0] == "write"]
-                self.assertEqual(writes[0][1], os.path.join(td, "restore-target"))
+                # restore-target file written safely (no ctx.file_write), wrapper invoked elevated
+                target = os.path.join(td, "restore-target")
+                self.assertFalse(os.path.islink(target))
+                with open(target, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), os.path.realpath(snap))
+                self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
                 self.assertIn(["sudo", "-n", "/usr/local/sbin/net-agent-fw-restore.sh"],
                               ctx.calls)
 

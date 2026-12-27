@@ -305,10 +305,46 @@ class EntityResolver {
   }
 
   /**
+   * Resolve a caller-proposed entity id safely.
+   *
+   * `MemoryManager.upsert_node` replaces the document matched by `{ id }`, so
+   * honoring an arbitrary preferredId would let a caller overwrite another
+   * identity's knowledge node (and reassign its ownership). A preferred id is
+   * accepted only when it is well-formed and either unused or already owned
+   * by the requesting user; otherwise a fresh id is generated.
+   */
+  private async resolvePreferredId(context: EntityResolutionContext): Promise<string | null> {
+    const raw = context.preferredId;
+    if (typeof raw !== 'string') return null;
+    const id = raw.trim();
+    if (!id || id.length > 200 || /[\x00-\x1f\x7f]/.test(id)) return null;
+
+    try {
+      const existing = (await get_database()
+        .collection('knowledge_nodes')
+        .findOne(
+          { id },
+          { projection: { user_id: 1, 'properties.user_id': 1 } },
+        )) as { user_id?: unknown; properties?: { user_id?: unknown } } | null;
+      if (!existing) return id;
+      const owner =
+        typeof existing.user_id === 'string' && existing.user_id.length > 0
+          ? existing.user_id
+          : typeof existing.properties?.user_id === 'string' && existing.properties.user_id.length > 0
+            ? existing.properties.user_id
+            : null;
+      return owner === context.userId ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Create a new canonical entity
    */
   private async createCanonicalEntity(context: EntityResolutionContext): Promise<ResolvedEntity> {
-    const canonicalId = context.preferredId || `entity_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const preferredId = await this.resolvePreferredId(context);
+    const canonicalId = preferredId || `entity_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
     const entity: KnowledgeNode = {
       id: canonicalId,

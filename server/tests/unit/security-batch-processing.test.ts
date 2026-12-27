@@ -50,6 +50,9 @@ import { SkillRefinementService } from '../../src/services/processing/skill-refi
 import { buildImaginationPrompt } from '../../src/services/processing/imagination-service.js';
 import { dispatch_service } from '../../src/services/processing/dispatch-service.js';
 import { extraction_service } from '../../src/services/processing/extraction-service.js';
+import { runWithCaller } from '../../src/kernel/auth/caller-identity.js';
+
+const TRUSTED_WRITER = { user_id: 'operator', trusted: true };
 
 const validSkill = (name: string, category = 'operational'): string =>
   `---\nname: ${name}\ntitle: Test Skill\ncategory: ${category}\ndescription: Does a useful thing.\nstatus: candidate\nconfidence: 0.7\ntriggers:\n  - testing\n---\n\n# Test Skill\n\n## Workflow\n- Do the thing.\n`;
@@ -109,7 +112,7 @@ describe('security: skill synthesis validation and path containment', () => {
       auto_promote: false,
     };
 
-    const result = await svc.synthesizeSkill(spec);
+    const result = await runWithCaller(TRUSTED_WRITER, () => svc.synthesizeSkill(spec));
 
     expect(result.success).toBe(false);
     expect(fs.existsSync(path.join(root, 'operational', 'escape', 'SKILL.md'))).toBe(false);
@@ -134,7 +137,7 @@ describe('security: skill synthesis validation and path containment', () => {
       auto_promote: false,
     };
 
-    const result = await svc.synthesizeSkill(spec);
+    const result = await runWithCaller(TRUSTED_WRITER, () => svc.synthesizeSkill(spec));
 
     expect(result.success).toBe(false);
     expect(fs.existsSync(path.join(root, 'operational', 'escape', 'SKILL.md'))).toBe(false);
@@ -160,7 +163,7 @@ describe('security: skill synthesis validation and path containment', () => {
       auto_promote: false,
     };
 
-    const result = await svc.synthesizeSkill(spec);
+    const result = await runWithCaller(TRUSTED_WRITER, () => svc.synthesizeSkill(spec));
 
     expect(result.success).toBe(true);
     const expected = path.join(path.resolve(root), 'operational', 'my-skill', 'SKILL.md');
@@ -170,7 +173,9 @@ describe('security: skill synthesis validation and path containment', () => {
 
   it('rejects a traversal category on manual description synthesis', async () => {
     const svc = SkillSynthesisService.get_instance();
-    const result = await svc.synthesizeFromDescription('do a thing', '../../etc' as any);
+    const result = await runWithCaller(TRUSTED_WRITER, () =>
+      svc.synthesizeFromDescription('do a thing', '../../etc' as any),
+    );
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/Invalid skill category/);
   });

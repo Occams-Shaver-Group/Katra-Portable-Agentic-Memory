@@ -20,8 +20,8 @@ import {
   mergeKnowledgeRelationships,
   readLegacyKnowledgeNodes,
   readLegacyKnowledgeRelationships,
-  findLegacyKnowledgeNodesByIds,
 } from '../memory/knowledge-graph-dual-read.js';
+import { memoryNodeToKnowledgeNode } from '../memory/knowledge-graph-migration.js';
 import { working_memory_service } from '../memory/working-memory-service.js';
 import { GoalManager } from '../processing/goal-manager.js';
 
@@ -210,7 +210,7 @@ export async function handleExploreGraph(args: unknown): Promise<TextContent[]> 
       .find({ $or: [{ from_id: { $in: nodeUuids } }, { to_id: { $in: nodeUuids } }] })
       .limit(50)
       .toArray();
-    const legacyEdges = await readLegacyKnowledgeRelationships(db, { nodeIds: nodeUuids, limit: 50 });
+    const legacyEdges = await readLegacyKnowledgeRelationships(db, { scopeFilter, nodeIds: nodeUuids, limit: 50 });
     edges = mergeKnowledgeRelationships(unifiedEdges, legacyEdges).slice(0, 50);
     // Resolve any endpoint names we don't already have loaded, for readability.
     const missing = new Set<string>();
@@ -219,13 +219,18 @@ export async function handleExploreGraph(args: unknown): Promise<TextContent[]> 
       if (e.to_id && !idToName.has(e.to_id)) missing.add(e.to_id);
     }
     if (missing.size > 0) {
+      // Endpoint resolution must stay inside the caller's scope: an edge may
+      // touch a node owned by another identity, whose name must not leak here.
       const extra = await db.collection('knowledge_nodes')
-        .find({ id: { $in: [...missing] } })
+        .find({ ...scopeFilter, id: { $in: [...missing] } })
         .toArray();
       for (const n of extra) if (n.id) idToName.set(n.id, nodeName(n));
       const stillMissing = [...missing].filter((id) => !idToName.has(id));
       if (stillMissing.length > 0) {
-        const legacyExtra = await findLegacyKnowledgeNodesByIds(db, stillMissing);
+        const legacyDocs = await db.collection('memory_nodes')
+          .find({ ...scopeFilter, _id: { $in: stillMissing } } as any)
+          .toArray();
+        const legacyExtra = legacyDocs.map((doc: any) => memoryNodeToKnowledgeNode(doc, new Date()));
         for (const n of legacyExtra) if (n.id) idToName.set(n.id, nodeName(n));
       }
     }

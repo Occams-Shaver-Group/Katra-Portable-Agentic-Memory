@@ -216,7 +216,11 @@ export async function validateAuth(
   req: IncomingMessage,
   preResolved?: CallerIdentity | null,
 ): Promise<boolean> {
-  if (!isMcpAuthConfigured()) return true;
+  // Fail closed: an unconfigured auth state must never admit remote callers.
+  // Local dev keeps working through the loopback identity resolved below
+  // (resolveCallerIdentity treats loopback as the trusted local machine), not
+  // through a blanket bypass. A non-loopback caller still needs a mapped key
+  // even when no key material has been provisioned.
   // Loopback-only bypass — host-side tools (bridge hook, CLI scripts) are trusted.
   // NOTE: private-range bypasses were removed deliberately (2026-08-17): Docker
   // port publishing masquerades ALL external callers (LAN included) behind the
@@ -225,14 +229,16 @@ export async function validateAuth(
   const identity =
     preResolved !== undefined
       ? preResolved
-      : await resolveCallerIdentity({ socket: req.socket, headers: req.headers, url: req.url });
+      : await resolveCallerIdentity({ socket: req.socket, headers: req.headers });
   if (identity) return true;
 
   // Rejected — explain why. The sha256 prefix (first 8 hex chars) of the
   // presented key is logged for cutover diagnostics: it identifies WHICH
   // key a remote machine is presenting without ever leaking usable key
   // material (8 hex chars ≈ 32 bits, and the full hash is salted storage).
-  const token = extractPresentedKey(req.headers, req.url);
+  // Headers only — the query-string carrier was retired (keys in URLs leak
+  // into logs and proxies).
+  const token = extractPresentedKey(req.headers);
   const presentedPrefix = token ? hashApiKey(token).slice(0, 8) : 'none';
   if (token && validateMcpKey(token)) {
     console.warn(
@@ -247,15 +253,12 @@ export async function validateAuth(
 }
 
 /**
- * Admin-level auth — requires KATRA_API_KEY (not MCP_API_KEY).
+ * Admin-level auth — requires KATRA_API_KEY (not MCP_API_KEY) in the
+ * Authorization header only (query-string tokens are retired).
  * Used for high-privilege operations: memory scope changes, LLM config.
  */
-function validateAdminAuth(authHeader?: string, token?: string): boolean {
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    if (validateKatraKey(authHeader.slice(7))) return true;
-  }
-  if (token && validateKatraKey(token)) return true;
-  return false;
+function validateAdminAuth(authHeader?: string): boolean {
+  return !!authHeader && authHeader.startsWith('Bearer ') && validateKatraKey(authHeader.slice(7));
 }
 
 // ── CLI flags ──────────────────────────────────────────────────────
@@ -270,10 +273,13 @@ function getMcpPort(): number {
       : process.env.MCP_PORT || '3100'
   );
 }
-function getMcpHost(): string {
+/** Default bind address — loopback, matching the REST entrypoint's HOST default. */
+export const DEFAULT_MCP_HOST = '127.0.0.1';
+
+export function getMcpHost(): string {
   return process.argv.includes('--host')
-    ? process.argv[process.argv.indexOf('--host') + 1] || '0.0.0.0'
-    : process.env.MCP_HOST || '0.0.0.0';
+    ? process.argv[process.argv.indexOf('--host') + 1] || DEFAULT_MCP_HOST
+    : process.env.MCP_HOST || DEFAULT_MCP_HOST;
 }
 
 // ── Initialize services ────────────────────────────────────────────
@@ -289,13 +295,21 @@ async function initializeServices(): Promise<void> {
   try {
     const boot = await bootstrapKernel();
     console.error(boot.mongoConnected ? '  ✅ MongoDB connected' : '  ⚠️ MongoDB connection failed — service limited');
-    if (!boot.keysGenerated) {
-      console.error(`🔐 MCP authentication ENABLED (via stored key hash)`);
+    if (isMcpAuthConfigured()) {
+      console.error(`🔐 MCP authentication ENABLED (via stored key hash or configured key)`);
+    } else {
+      console.error(
+        '  🔒 MCP authentication NOT configured — remote callers are rejected (fail closed); loopback only',
+      );
     }
     console.error(boot.redisConnected ? '  ✅ Redis connected' : '  ⚠️ Redis connection failed — caching limited');
     console.error(boot.embeddingsReady ? '  ✅ Embedding service ready' : '  ⚠️ Embedding service unavailable — keyword search only');
   } catch (e) {
-    console.error('  ⚠️ Bootstrap failed — service limited');
+    // Never swallow a bootstrap failure: a partially booted process can leave
+    // auth unprovisioned. Fail closed by propagating so the server refuses to
+    // start instead of serving with degraded security.
+    console.error('  ❌ Bootstrap failed — refusing to start MCP server:', e instanceof Error ? e.message : e);
+    throw e;
   }
 
   console.error(`✅ MCP Memory Server ready (v3.0 — ${identityName} Cognitive Memory)`);
@@ -1490,7 +1504,7 @@ export async function handleTemporalSearch(args: unknown): Promise<TextContent[]
     if (escapedTerms.length === 0) {
       return [{ type: 'text', text: '⚠️ Search query cannot be empty.' }];
     }
-    const regex = new RegExp(escapedTerms.join('|'), 'i');
+    const regex = new RegExp(escapedTerms.join('|'), 'i'); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp -- terms are escaped via escape_regex() and capped at 20; empty query rejected above
     // $and keeps the scope predicate intact in hybrid mode (scope may be $or).
     results = await db.collection('episodic_events')
       .find({ $and: [scopeFilter, { $or: [{ 'content.message': regex }, { event_type: regex }] }] })
@@ -2903,9 +2917,64 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
 
 // ── HTTP Server ────────────────────────────────────────────────────
 
-const transports = new Map<string, StreamableHTTPServerTransport>();
+/**
+ * Session/transport registry bounds. Without these a client that initializes
+ * sessions and never closes them — or a request that fails after connect() —
+ * left unbounded Server+Transport objects in memory forever.
+ */
+export const MAX_MCP_TRANSPORTS = 256;
+export const MCP_TRANSPORT_IDLE_TTL_MS = 30 * 60 * 1000;
+const MCP_TRANSPORT_REAP_INTERVAL_MS = 60 * 1000;
+
+interface TransportRegistryEntry<T extends { close?: () => unknown } = StreamableHTTPServerTransport> {
+  transport: T;
+  lastActivity: number;
+}
+
+/**
+ * Prune a transport registry in place: evict entries idle past the TTL, then
+ * evict the oldest entries until the size cap is met. Returns the evicted
+ * session ids. Closing an evicted transport is best-effort.
+ */
+export function pruneTransportRegistry<T extends { close?: () => unknown }>(
+  registry: Map<string, TransportRegistryEntry<T>>,
+  now: number = Date.now(),
+  options: { idleTtlMs?: number; maxEntries?: number } = {},
+): string[] {
+  const idleTtlMs = options.idleTtlMs ?? MCP_TRANSPORT_IDLE_TTL_MS;
+  const maxEntries = options.maxEntries ?? MAX_MCP_TRANSPORTS;
+  const evicted: string[] = [];
+  const evict = (sessionId: string): void => {
+    const entry = registry.get(sessionId);
+    if (!entry) return;
+    registry.delete(sessionId);
+    evicted.push(sessionId);
+    try {
+      const result = entry.transport.close?.();
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        (result as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      /* best-effort close */
+    }
+  };
+  for (const [sessionId, entry] of registry) {
+    if (now - entry.lastActivity > idleTtlMs) evict(sessionId);
+  }
+  if (registry.size > maxEntries) {
+    const oldestFirst = [...registry.entries()].sort((a, b) => a[1].lastActivity - b[1].lastActivity);
+    for (const [sessionId] of oldestFirst) {
+      if (registry.size <= maxEntries) break;
+      evict(sessionId);
+    }
+  }
+  return evicted;
+}
+
+const transports = new Map<string, TransportRegistryEntry>();
 /** Per-transport caller identity for the request currently being handled. */
 const transportCallerIdentities = new WeakMap<object, CallerIdentity>();
+let transportReaper: ReturnType<typeof setInterval> | null = null;
 
 async function startHTTPServer(): Promise<void> {
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
@@ -2951,7 +3020,8 @@ async function startHTTPServer(): Promise<void> {
     }
 
     // F1: resolve the caller identity for this request (loopback / presented key).
-    const callerIdentity = await resolveCallerIdentity({ socket: req.socket, headers: req.headers, url: req.url });
+    // Headers only — never read a key from the request URL (retired carrier).
+    const callerIdentity = await resolveCallerIdentity({ socket: req.socket, headers: req.headers });
     if (!(await validateAuth(req, callerIdentity))) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Unauthorized. Authenticate via X-MCP-Auth or Authorization: Bearer with a key mapped in client_keys' }));
@@ -2974,52 +3044,82 @@ async function startHTTPServer(): Promise<void> {
     const wrapped = await withMcpTenant(req, () => runWithCaller(callerIdentity ?? getCaller(), async () => {
 
     if (req.url === '/mcp') {
+      // Opportunistic reaper on every request as well as the interval timer:
+      // an idle session is never served after its TTL.
+      pruneTransportRegistry(transports, Date.now());
       const sessionId = req.headers['mcp-session-id'] as string | undefined;
       let transport: StreamableHTTPServerTransport | undefined;
       let body: unknown = undefined;
       if (req.method === 'POST') body = await readRequestBody(req);
-      if (sessionId) transport = transports.get(sessionId);
-
-      if (!transport) {
-        const isInitRequest = body &&
-          (Array.isArray(body)
-            ? (body as any[]).some((m: any) => m.method === 'initialize')
-            : (body as any).method === 'initialize');
-
-        // Some MCP clients (e.g., OpenCode) do not reliably propagate the
-        // Mcp-Session-Id header after initialization, or send a stale session
-        // ID after the server restarts. Fall back to a stateless transport for
-        // any non-initialize request that cannot be mapped to an active session.
-        if (!isInitRequest) {
-          transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-          (transport as any)._webStandardTransport._initialized = true;
-          console.log('MCP stateless transport created for unmapped request');
-        } else {
-          transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+      if (sessionId) {
+        const entry = transports.get(sessionId);
+        if (entry) {
+          entry.lastActivity = Date.now();
+          transport = entry.transport;
         }
-
-        transport.onerror = (err) => {
-          console.error('MCP transport error:', err.message);
-        };
-        // Create a new Server instance per transport — the SDK's Server class
-        // only allows one transport connection at a time.
-        const sessionServer = await createMCPServer();
-        // F1: the CallTool handler reads the caller via this getter so the
-        // invocation is attributed correctly even if the SDK's transport
-        // crosses an async-context boundary.
-        registerHandlers(sessionServer, () => transportCallerIdentities.get(transport!) ?? getCaller());
-        await sessionServer.connect(transport);
-        transport.onclose = () => {
-          if (transport!.sessionId) transports.delete(transport!.sessionId);
-        };
-        // Store after connect — sessionId is still undefined here, will be set
-        // during handleRequest. We'll re-store with the real ID after the request.
       }
 
-      // F1: pin this transport to the caller identity of the current request.
-      transportCallerIdentities.set(transport, callerIdentity ?? getCaller());
+      let isNewTransport = false;
+      let createdServer: Server | undefined;
+      let retained = false;
+
+      const cleanupNewTransport = async (): Promise<void> => {
+        if (!isNewTransport) return;
+        if (transport?.sessionId) transports.delete(transport.sessionId);
+        try {
+          await transport?.close();
+        } catch {
+          /* best-effort close */
+        }
+        try {
+          await createdServer?.close();
+        } catch {
+          /* best-effort close */
+        }
+      };
 
       try {
+        if (!transport) {
+          isNewTransport = true;
+          const isInitRequest = body &&
+            (Array.isArray(body)
+              ? (body as any[]).some((m: any) => m.method === 'initialize')
+              : (body as any).method === 'initialize');
+
+          // Some MCP clients (e.g., OpenCode) do not reliably propagate the
+          // Mcp-Session-Id header after initialization, or send a stale session
+          // ID after the server restarts. Fall back to a stateless transport for
+          // any non-initialize request that cannot be mapped to an active session.
+          if (!isInitRequest) {
+            transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+            (transport as any)._webStandardTransport._initialized = true;
+            console.log('MCP stateless transport created for unmapped request');
+          } else {
+            transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
+          }
+
+          transport.onerror = (err) => {
+            console.error('MCP transport error:', err.message);
+          };
+          // Create a new Server instance per transport — the SDK's Server class
+          // only allows one transport connection at a time.
+          createdServer = await createMCPServer();
+          // F1: the CallTool handler reads the caller via this getter so the
+          // invocation is attributed correctly even if the SDK's transport
+          // crosses an async-context boundary.
+          registerHandlers(createdServer, () => transportCallerIdentities.get(transport!) ?? getCaller());
+          await createdServer.connect(transport);
+          transport.onclose = () => {
+            const closedId = transport!.sessionId;
+            if (closedId) transports.delete(closedId);
+          };
+          // Store after handleRequest — sessionId is still undefined here and
+          // is assigned during the initialize request.
+        }
+
+        // F1: pin this transport to the caller identity of the current request.
+        transportCallerIdentities.set(transport, callerIdentity ?? getCaller());
+
         if (req.method === 'GET') {
           // The SDK's StreamableHTTPServerTransport has a bug in the Node.js
           // adapter where GET SSE streams produce an empty response. Return 405
@@ -3039,13 +3139,23 @@ async function startHTTPServer(): Promise<void> {
         }
         if (req.method === 'DELETE') {
           await transport.handleRequest(req, res, undefined);
+          if (transport.sessionId) transports.delete(transport.sessionId);
           return;
         }
         await transport.handleRequest(req, res, body);
         // After handleRequest, sessionId is set (for initialize requests).
-        // Store the transport under the real session ID.
-        if (transport.sessionId && !transports.has(transport.sessionId)) {
-          transports.set(transport.sessionId, transport);
+        // Store the transport under the real session ID and enforce the cap.
+        // Stateless transports (no sessionId) are never retained.
+        if (transport.sessionId) {
+          const existing = transports.get(transport.sessionId);
+          if (existing) {
+            existing.lastActivity = Date.now();
+            existing.transport = transport;
+          } else {
+            transports.set(transport.sessionId, { transport, lastActivity: Date.now() });
+            pruneTransportRegistry(transports, Date.now(), { maxEntries: MAX_MCP_TRANSPORTS });
+          }
+          retained = true;
         }
       } catch (error) {
         console.error('MCP request error:', error);
@@ -3053,6 +3163,8 @@ async function startHTTPServer(): Promise<void> {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
         }
+      } finally {
+        if (!retained) await cleanupNewTransport();
       }
       return;
     }
@@ -3065,6 +3177,15 @@ async function startHTTPServer(): Promise<void> {
       res.end(JSON.stringify({ error: `Unauthorized. ${wrapped.reason} — a valid tenant API key is required` }));
     }
   });
+
+  // Bound the registry with a periodic idle reaper (unref'd so it never keeps
+  // the process alive by itself).
+  if (!transportReaper) {
+    transportReaper = setInterval(() => {
+      pruneTransportRegistry(transports, Date.now());
+    }, MCP_TRANSPORT_REAP_INTERVAL_MS);
+    transportReaper.unref?.();
+  }
 
   const identityName = await getAgentIdentityName();
   httpServer.listen(getMcpPort(), getMcpHost(), () => {

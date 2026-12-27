@@ -26,6 +26,26 @@ import { v4 as uuidv4 } from 'uuid';
 
 export type AssetAccessCaller = string | Pick<CallerIdentity, 'user_id' | 'trusted'>;
 
+/** Explicit allowlist of content types accepted for direct uploads. */
+export const ALLOWED_ASSET_CONTENT_TYPES: readonly string[] = [
+    'application/pdf',
+    'application/json',
+    'application/zip',
+    'text/plain',
+    'text/csv',
+    'text/markdown',
+    'image/jpeg',
+    'image/png',
+    'image/gif',
+    'image/webp',
+    'audio/mpeg',
+    'audio/wav',
+    'video/mp4',
+];
+
+const ALLOWED_LIST_SORT_FIELDS = new Set(['created_at', 'last_accessed', 'file_size']);
+const MAX_ASSET_FILENAME_LENGTH = 255;
+
 export interface AssetMetadata {
     asset_id: string;
     user_id?: string;
@@ -54,6 +74,8 @@ export interface UploadOptions {
     session_id?: string;
     lifecycle_days?: number;
     public_read?: boolean;
+    /** Exact byte length, when known — signs Content-Length on the presigned PUT. */
+    file_size?: number;
 }
 
 export interface MultipartUpload {
@@ -120,10 +142,11 @@ export class S3AssetService {
         filename: string,
         options: UploadOptions = {}
     ): Promise<AssetMetadata> {
+        const safe_filename = this.validate_filename(filename);
         const asset_id = uuidv4();
         const file_size = file_buffer.length;
         
-        console.log(`📤 Uploading asset: ${filename} (${file_size} bytes)`);
+        console.log(`📤 Uploading asset: ${safe_filename} (${file_size} bytes)`);
         
         // Validate file size
         if (file_size > this.MAX_FILE_SIZE) {
@@ -131,8 +154,8 @@ export class S3AssetService {
         }
         
         // Generate S3 key with proper structure
-        const s3_key = this.generate_s3_key(asset_id, filename, options);
-        const content_type = options.content_type || this.infer_content_type(filename);
+        const s3_key = this.generate_s3_key(asset_id, safe_filename, options);
+        const content_type = options.content_type || this.infer_content_type(safe_filename);
         
         try {
             let upload_result;
@@ -155,7 +178,7 @@ export class S3AssetService {
                 asset_id,
                 user_id: options.user_id,
                 session_id: options.session_id,
-                original_filename: filename,
+                original_filename: safe_filename,
                 content_type,
                 file_size,
                 s3_key,
@@ -194,6 +217,98 @@ export class S3AssetService {
         return { user_id: current.user_id, trusted: current.trusted };
     }
 
+    /** Reject path-like or control-character filenames before key/metadata use. */
+    private validate_filename(filename: unknown): string {
+        if (typeof filename !== 'string' || filename.length === 0 || filename.length > MAX_ASSET_FILENAME_LENGTH) {
+            throw new Error('Invalid filename');
+        }
+        if (
+            filename === '.' ||
+            filename === '..' ||
+            filename.includes('/') ||
+            filename.includes('\\') ||
+            filename.includes('..') ||
+            /[\u0000-\u001f\u007f]/.test(filename)
+        ) {
+            throw new Error('Invalid filename');
+        }
+        return filename;
+    }
+
+    /** Normalize and allowlist a direct-upload content type. */
+    private validate_upload_content_type(content_type: unknown): string {
+        if (typeof content_type !== 'string') {
+            throw new Error('Unsupported content_type');
+        }
+        const normalized = content_type.trim().toLowerCase();
+        if (!ALLOWED_ASSET_CONTENT_TYPES.includes(normalized)) {
+            throw new Error('Unsupported content_type');
+        }
+        return normalized;
+    }
+
+    /** Only alphanumeric extensions may appear in an S3 object key. */
+    private sanitize_file_extension(filename: string): string {
+        const parts = filename.split('.');
+        const extension = parts.length > 1 ? parts.pop()!.toLowerCase() : '';
+        return /^[a-z0-9]{1,10}$/.test(extension) ? extension : 'bin';
+    }
+
+    /**
+     * Finalize/verify a direct-uploaded object against its metadata using
+     * HeadObject: enforce the size bound and signed/stored content type,
+     * update `file_size`, and remove invalid objects so active oversize or
+     * type-mismatched content is never served.
+     */
+    private async verify_and_finalize_upload(metadata: AssetMetadata): Promise<AssetMetadata> {
+        let head;
+        try {
+            head = await this.s3_client.send(new HeadObjectCommand({
+                Bucket: metadata.s3_bucket,
+                Key: metadata.s3_key,
+            }));
+        } catch (error: any) {
+            const status = error?.$metadata?.httpStatusCode;
+            if (status === 404 || error?.name === 'NotFound' || error?.name === 'NoSuchKey') {
+                throw new Error(`Asset not found: ${metadata.asset_id}`);
+            }
+            throw error;
+        }
+
+        const size = Number(head.ContentLength ?? 0);
+        const actualType = (head.ContentType || '').split(';')[0].trim().toLowerCase();
+        const expectedType = String(metadata.content_type || '').split(';')[0].trim().toLowerCase();
+        const invalid =
+            !Number.isFinite(size) ||
+            size < 0 ||
+            size > this.MAX_FILE_SIZE ||
+            !ALLOWED_ASSET_CONTENT_TYPES.includes(expectedType) ||
+            (actualType.length > 0 && actualType !== expectedType);
+
+        if (invalid) {
+            try {
+                await this.s3_client.send(new DeleteObjectCommand({
+                    Bucket: metadata.s3_bucket,
+                    Key: metadata.s3_key,
+                }));
+            } catch {
+                // Best-effort cleanup; the metadata removal below still denies access.
+            }
+            await this.remove_asset_metadata(metadata.asset_id).catch(() => {});
+            throw new Error(
+                `Asset upload verification failed: ${metadata.asset_id} (size=${Number.isFinite(size) ? size : 'unknown'}, content_type=${actualType || 'unknown'})`,
+            );
+        }
+
+        const db = get_database();
+        await db.collection('asset_metadata').updateOne(
+            { asset_id: metadata.asset_id },
+            { $set: { file_size: size } },
+        );
+        metadata.file_size = size;
+        return metadata;
+    }
+
     /**
      * Ownership/tenant guard: untrusted callers can only access assets they
      * own. A foreign asset is reported as not found so existence is not leaked.
@@ -228,11 +343,14 @@ export class S3AssetService {
         const effectiveExpiresIn = typeof expires_in === 'number' ? expires_in : this.SIGNED_URL_EXPIRY;
         
         // Get asset metadata from MongoDB
-        const metadata = await this.get_asset_metadata(asset_id);
+        const metadata = await this.get_asset_metadata(asset_id, effectiveCaller);
         if (!metadata) {
             throw new Error(`Asset not found: ${asset_id}`);
         }
         this.assert_asset_access(metadata, effectiveCaller);
+        if (!metadata.file_size) {
+            await this.verify_and_finalize_upload(metadata);
+        }
         
         // Update access tracking
         await this.track_asset_access(asset_id);
@@ -269,23 +387,44 @@ export class S3AssetService {
     async get_upload_url(
         filename: string,
         content_type: string,
-        options: UploadOptions = {}
+        options: UploadOptions = {},
+        caller?: AssetAccessCaller
     ): Promise<{
         upload_url: string;
         asset_id: string;
         s3_key: string;
         fields: Record<string, string>;
+        max_size_bytes: number;
     }> {
+        const safe_filename = this.validate_filename(filename);
+        const normalized_content_type = this.validate_upload_content_type(content_type);
+        const effectiveCaller = this.resolveAccessCaller(caller);
+        const owner_user_id = effectiveCaller.trusted
+            ? options.user_id
+            : effectiveCaller.user_id;
+        if (options.file_size !== undefined) {
+            if (
+                typeof options.file_size !== 'number' ||
+                !Number.isFinite(options.file_size) ||
+                !Number.isInteger(options.file_size) ||
+                options.file_size <= 0 ||
+                options.file_size > this.MAX_FILE_SIZE
+            ) {
+                throw new Error(`Invalid file_size: must be an integer between 1 and ${this.MAX_FILE_SIZE}`);
+            }
+        }
         const asset_id = uuidv4();
-        const s3_key = this.generate_s3_key(asset_id, filename, options);
+        const s3_key = this.generate_s3_key(asset_id, safe_filename, options);
         
-        console.log(`🔗 Generating upload URL for: ${filename} (${asset_id})`);
+        console.log(`🔗 Generating upload URL for: ${safe_filename} (${asset_id})`);
         
-        // Create put object command
+        // Create put object command. When the caller declares the exact size,
+        // ContentLength is signed so S3 rejects a body of a different length.
         const put_object_command = new PutObjectCommand({
             Bucket: this.DEFAULT_BUCKET,
             Key: s3_key,
-            ContentType: content_type
+            ContentType: normalized_content_type,
+            ...(options.file_size !== undefined ? { ContentLength: options.file_size } : {}),
         });
         
         // Generate signed URL for PUT operation
@@ -296,11 +435,11 @@ export class S3AssetService {
         // Pre-create metadata entry
         const asset_metadata: AssetMetadata = {
             asset_id,
-            user_id: options.user_id,
+            user_id: owner_user_id,
             session_id: options.session_id,
-            original_filename: filename,
-            content_type,
-            file_size: 0, // Will be updated after upload
+            original_filename: safe_filename,
+            content_type: normalized_content_type,
+            file_size: options.file_size ?? 0, // 0 until verified via HeadObject after upload
             s3_key,
             s3_bucket: this.DEFAULT_BUCKET,
             s3_url: process.env.S3_ENDPOINT
@@ -318,10 +457,14 @@ export class S3AssetService {
             upload_url,
             asset_id,
             s3_key,
+            max_size_bytes: this.MAX_FILE_SIZE,
             fields: {
-                'Content-Type': content_type,
+                'Content-Type': normalized_content_type,
+                ...(options.file_size !== undefined
+                    ? { 'Content-Length': String(options.file_size) }
+                    : {}),
                 'x-amz-meta-asset-id': asset_id,
-                'x-amz-meta-user-id': options.user_id || '',
+                'x-amz-meta-user-id': owner_user_id || '',
                 'x-amz-meta-session-id': options.session_id || ''
             }
         };
@@ -339,7 +482,7 @@ export class S3AssetService {
         console.log(`🗑️ Deleting asset: ${asset_id}`);
         
         // Get asset metadata
-        const metadata = await this.get_asset_metadata(asset_id);
+        const metadata = await this.get_asset_metadata(asset_id, caller);
         if (!metadata) {
             console.log(`⚠️ Asset metadata not found: ${asset_id}`);
             return { deleted: false, metadata_removed: false };
@@ -384,28 +527,98 @@ export class S3AssetService {
         offset?: number;
         sort_by?: 'created_at' | 'last_accessed' | 'file_size';
         sort_order?: 'asc' | 'desc';
-    } = {}): Promise<{
+    } = {}, caller?: AssetAccessCaller): Promise<{
         assets: AssetMetadata[];
         total_count: number;
         has_more: boolean;
     }> {
-        console.log('📋 Listing assets with filters:', options);
-        
+        const raw: Record<string, unknown> = options && typeof options === 'object' ? options : {};
+
+        // Runtime validation: TypeScript types are not enforcement. Reject
+        // object/operator values and arbitrary sort fields before they can
+        // reach the MongoDB query document.
+        const read_optional_string = (name: string, maxLength = 256): string | undefined => {
+            const value = raw[name];
+            if (value === undefined || value === null) return undefined;
+            if (typeof value !== 'string') {
+                throw new Error(`Invalid ${name}: must be a string`);
+            }
+            const trimmed = value.trim();
+            if (trimmed.length === 0) return undefined;
+            if (trimmed.length > maxLength) {
+                throw new Error(`Invalid ${name}: too long`);
+            }
+            return trimmed;
+        };
+
+        let requested_user_id = read_optional_string('user_id');
+        const session_id = read_optional_string('session_id');
+        const content_type = read_optional_string('content_type', 200);
+
+        let tags: string[] | undefined;
+        if (raw.tags !== undefined && raw.tags !== null) {
+            if (
+                !Array.isArray(raw.tags) ||
+                raw.tags.length > 50 ||
+                !raw.tags.every((tag) => typeof tag === 'string' && tag.length > 0 && tag.length <= 100)
+            ) {
+                throw new Error('Invalid tags: must be an array of strings');
+            }
+            tags = raw.tags as string[];
+        }
+
+        const read_non_negative_int = (name: string): number | undefined => {
+            const value = raw[name];
+            if (value === undefined || value === null) return undefined;
+            if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
+                throw new Error(`Invalid ${name}: must be a non-negative integer`);
+            }
+            return value;
+        };
+        const limit = Math.min(read_non_negative_int('limit') || 50, 100);
+        const offset = read_non_negative_int('offset') || 0;
+
+        const raw_sort_by = raw.sort_by;
+        if (raw_sort_by !== undefined && raw_sort_by !== null && (typeof raw_sort_by !== 'string' || !ALLOWED_LIST_SORT_FIELDS.has(raw_sort_by))) {
+            throw new Error('Invalid sort_by: must be one of created_at, last_accessed, file_size');
+        }
+        const sort_field = (raw_sort_by as string | undefined) || 'created_at';
+        const raw_sort_order = raw.sort_order;
+        if (raw_sort_order !== undefined && raw_sort_order !== null && raw_sort_order !== 'asc' && raw_sort_order !== 'desc') {
+            throw new Error('Invalid sort_order: must be asc or desc');
+        }
+        const sort_direction = raw_sort_order === 'asc' ? 1 : -1;
+
+        // Caller-ownership enforcement: untrusted callers are always pinned
+        // to their own identity — a supplied user_id can never enumerate
+        // another identity's assets. Trusted operators may scope by user_id.
+        const effectiveCaller = this.resolveAccessCaller(caller);
+        if (!effectiveCaller.trusted) {
+            requested_user_id = effectiveCaller.user_id;
+        }
+
+        console.log('📋 Listing assets with filters:', {
+            user_id: requested_user_id ?? null,
+            session_id: session_id ?? null,
+            content_type: content_type ?? null,
+            has_tags: tags !== undefined,
+            limit,
+            offset,
+            sort_field,
+            sort_order: sort_direction === 1 ? 'asc' : 'desc',
+        });
+
         const db = get_database();
-        const limit = Math.min(options.limit || 50, 100);
-        const offset = options.offset || 0;
         
         // Build MongoDB filter
         const filter: any = {};
         
-        if (options.user_id) filter.user_id = options.user_id;
-        if (options.session_id) filter.session_id = options.session_id;
-        if (options.content_type) filter.content_type = new RegExp(escape_regex(options.content_type), 'i');
-        if (options.tags) filter.tags = { $in: options.tags };
+        if (requested_user_id) filter.user_id = requested_user_id;
+        if (session_id) filter.session_id = session_id;
+        if (content_type) filter.content_type = new RegExp(escape_regex(content_type), 'i');
+        if (tags) filter.tags = { $in: tags };
         
-        // Build sort criteria
-        const sort_field = options.sort_by || 'created_at';
-        const sort_direction = options.sort_order === 'asc' ? 1 : -1;
+        // Build sort criteria (field is allowlisted above)
         const sort: Record<string, 1 | -1> = { [sort_field]: sort_direction };
         
         try {
@@ -628,7 +841,7 @@ export class S3AssetService {
         const month = String(date.getMonth() + 1).padStart(2, '0');
         const day = String(date.getDate()).padStart(2, '0');
         
-        const file_extension = filename.split('.').pop()?.toLowerCase() || '';
+        const file_extension = this.sanitize_file_extension(filename);
         
         // Structure: year/month/day/asset_id.extension
         return `${year}/${month}/${day}/${asset_id}.${file_extension}`;
@@ -659,7 +872,10 @@ export class S3AssetService {
         await db.collection('asset_metadata').insertOne(metadata);
     }
 
-    async get_asset_metadata(asset_id: string): Promise<AssetMetadata | null> {
+    async get_asset_metadata(asset_id: string, caller?: AssetAccessCaller): Promise<AssetMetadata | null> {
+        if (typeof asset_id !== 'string' || asset_id.trim().length === 0) {
+            return null;
+        }
         const db = get_database();
         const metadata = await db.collection('asset_metadata').findOne({ asset_id });
         
@@ -668,7 +884,7 @@ export class S3AssetService {
         }
         
         // Convert MongoDB document to AssetMetadata type
-        return {
+        const asset: AssetMetadata = {
             asset_id: metadata.asset_id,
             user_id: metadata.user_id,
             session_id: metadata.session_id,
@@ -685,6 +901,8 @@ export class S3AssetService {
             tags: metadata.tags,
             lifecycle_policy: metadata.lifecycle_policy
         };
+        this.assert_asset_access(asset, caller);
+        return asset;
     }
 
     private async track_asset_access(asset_id: string): Promise<void> {
@@ -711,15 +929,33 @@ export class S3AssetService {
         return Math.round(bytes / Math.pow(1024, i) * 100) / 100 + ' ' + sizes[i];
     }
     /**
-     * Get file content from MinIO as a buffer.
-     * Used to inject file contents into the chat context.
+     * Verify a direct-uploaded object with HeadObject, enforce the size and
+     * content-type bounds, persist the actual byte size and remove invalid
+     * objects. Callable after the client PUT completes and invoked lazily on
+     * first access for `file_size === 0` metadata rows.
      */
-    async get_file_content(asset_id: string, caller?: AssetAccessCaller): Promise<{ buffer: Buffer; content_type: string; filename: string }> {
-        const metadata = await this.get_asset_metadata(asset_id);
+    async verify_uploaded_asset(asset_id: string, caller?: AssetAccessCaller): Promise<AssetMetadata> {
+        const metadata = await this.get_asset_metadata(asset_id, caller);
         if (!metadata) {
             throw new Error(`Asset not found: ${asset_id}`);
         }
         this.assert_asset_access(metadata, caller);
+        return this.verify_and_finalize_upload(metadata);
+    }
+
+    /**
+     * Get file content from MinIO as a buffer.
+     * Used to inject file contents into the chat context.
+     */
+    async get_file_content(asset_id: string, caller?: AssetAccessCaller): Promise<{ buffer: Buffer; content_type: string; filename: string }> {
+        const metadata = await this.get_asset_metadata(asset_id, caller);
+        if (!metadata) {
+            throw new Error(`Asset not found: ${asset_id}`);
+        }
+        this.assert_asset_access(metadata, caller);
+        if (!metadata.file_size) {
+            await this.verify_and_finalize_upload(metadata);
+        }
 
         const command = new GetObjectCommand({
             Bucket: metadata.s3_bucket,

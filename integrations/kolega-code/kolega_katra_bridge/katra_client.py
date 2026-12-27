@@ -364,7 +364,7 @@ class KatraMCPClient:
         try:
             result = await self._call_tool("get_emotional_context", args)
         except KatraClientError:
-            logger.warning("get_emotional_context failed for %r", entity_name)
+            logger.warning("get_emotional_context failed")
             return []
 
         entries = _pluck_content_list(result)
@@ -456,8 +456,8 @@ class KatraMCPClient:
             args["shared_id"] = self.config.shared_id
 
         try:
-            result = await self._call_tool("store_memory", args)
-            logger.info("store_memory succeeded: %s", result)
+            await self._call_tool("store_memory", args)
+            logger.info("store_memory succeeded")
             return True
         except KatraClientError:
             logger.warning("store_memory failed")

@@ -220,9 +220,14 @@ describe('POST /episodic/events — caller enforcement and write scope', () => {
     expect(doc.user_id).toBe('agent-a');
   });
 
-  it('an explicit shared_id is honored', async () => {
-    const result = await storeEpisodicEvent(untrusted, validEvent({ shared_id: 'team-x' }));
-    expect(result.status).toBe(201);
+  it('an untrusted caller cannot choose another shared scope; a trusted caller can', async () => {
+    const untrustedResult = await storeEpisodicEvent(untrusted, validEvent({ shared_id: 'team-x' }));
+    expect(untrustedResult.status).toBe(201);
+    expect(FAKE_DB.collection('episodic_events').docs[0].shared_id).toBe('my-team');
+
+    FAKE_DB.reset();
+    const trustedResult = await storeEpisodicEvent(trusted, validEvent({ shared_id: 'team-x' }));
+    expect(trustedResult.status).toBe(201);
     expect(FAKE_DB.collection('episodic_events').docs[0].shared_id).toBe('team-x');
   });
 

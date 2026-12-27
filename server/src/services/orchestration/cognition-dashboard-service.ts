@@ -493,12 +493,15 @@ export async function getMissionSkills(
     }
     if (b.mode === 'challenge') challenges.push({ baton_id: b.baton_id, recipient_id: b.recipient_id, issued_at: b.issued_at });
   }
-  const feedback = (await d
-    .collection('skill_feedback')
-    .find({}, { projection: { _id: 0 } })
-    .sort({ created_at: -1 })
-    .limit(20)
-    .toArray()) as any[];
+  const missionSkillNames = Object.keys(versions);
+  const feedback = missionSkillNames.length === 0
+    ? []
+    : (await d
+      .collection('skill_feedback')
+      .find({ skill_name: { $in: missionSkillNames } }, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .limit(20)
+      .toArray()) as any[];
   return {
     status: 200,
     body: {
@@ -510,7 +513,7 @@ export async function getMissionSkills(
         outcome: f.outcome ?? f.summary ?? f.feedback ?? 'recorded',
       })),
       canary: { configured: false, reason: 'No canary mechanism exists in this deployment — stated honestly rather than invented (§4.4).' },
-      basis: 'skill_versions from cognitive_batons + skill_feedback records; both read from stored records',
+      basis: 'skill_versions from this mission\'s cognitive_batons + skill_feedback records for those skills only; both read from stored records',
       note: Object.keys(versions).length === 0 && feedback.length === 0 ? 'No skill versions recorded on any baton and no skill feedback — empty with stated reason (§4.4).' : null,
     },
   };

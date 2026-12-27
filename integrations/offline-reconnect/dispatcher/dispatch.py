@@ -13,6 +13,7 @@ The watchdog re-invokes this program after backoff, so the loop as a whole
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import stat
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -121,16 +123,17 @@ def _secure_fallback_dir() -> Path:
 
 
 def state_path(cfg: dict, name: str) -> Path:
-    """State location: cfg state_dir if writable, else a secure user dir."""
-    d = Path(cfg["state_dir"])
-    try:
-        d.mkdir(parents=True, exist_ok=True)
-        probe = d / ".probe"
-        probe.write_text("")
-        probe.unlink()
-        return d / name
-    except OSError:
-        return _secure_fallback_dir() / name
+    """State location: a private, user-owned cfg state_dir if writable, else a secure user dir."""
+    d = _ensure_private_dir(Path(cfg["state_dir"]))
+    if d is not None:
+        try:
+            probe = d / ".probe"
+            probe.write_text("")
+            probe.unlink()
+            return d / name
+        except OSError:
+            pass
+    return _secure_fallback_dir() / name
 
 
 LADDER = ["s01_rfkill_recover", "s02_nm_profile_up", "s03_nm_rescan_connect",
@@ -163,17 +166,43 @@ def deterministic_hint(snap: dict) -> str:
     return ""
 
 
+def _is_safe_katra_url(url: str) -> bool:
+    """Allow the cached API key over HTTPS, or plain HTTP only to loopback."""
+    try:
+        parsed = urlparse(str(url))
+    except ValueError:
+        return False
+    if not parsed.hostname:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme != "http":
+        return False
+    host = parsed.hostname.lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def katra_log(cfg: dict, event: dict) -> None:
     """Best-effort episodic event to Katra (local, offline-safe). Never fatal."""
     try:
         import urllib.request
+        base_url = str(cfg.get("katra_url") or "").rstrip("/")
+        if not _is_safe_katra_url(base_url):
+            return
         key = ""
         p = cfg.get("katra_api_key_path")
         if p and os.path.exists(p):
             key = open(p).read().strip()
         body = json.dumps(event).encode()
         req = urllib.request.Request(
-            cfg["katra_url"] + "/api/v1/memory/episodic/events", data=body,
+            base_url + "/api/v1/memory/episodic/events", data=body,
             headers={"Content-Type": "application/json",
                      "Authorization": "Bearer " + key})
         urllib.request.urlopen(req, timeout=5)

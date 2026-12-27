@@ -28,26 +28,42 @@ import { isMultiTenant, runWithTenant } from '../kernel/tenant/tenant-context.js
 import { resolveTenant } from '../kernel/tenant/tenant-service.js';
 
 /**
- * Paths exempt from API-key auth (health checks, read-only dashboard data).
+ * Paths exempt from API-key auth (health check, static profile catalogue, and
+ * the caller's own identity record).
  *
  * ITER-2: `/api/v1/admin/personality` left this list — the saved personality
  * is now resolved per caller, so the dashboard authenticates. The static
  * profile catalogue (`/api/v1/admin/personality/profiles`) stays public: it
  * carries no identity data.
  *
- * `/api/v1/admin/memory-search` also left this list: it reads memory content
- * and is caller-scoped, so it requires an authenticated caller. Exemptions
- * apply in single-tenant mode only — multi-tenant requests must always present
- * a key so the tenant can be resolved before any handler runs.
+ * `/api/v1/admin/dashboard-stats` and the `/api/v1/admin/pubsub/*` reads also
+ * left this list: they expose deployment-wide data (memory excerpts, user ids,
+ * pending approvals, agent presence), so they require an authenticated caller.
+ * `/api/v1/admin/memory-search` likewise requires an authenticated caller.
+ * Exemptions apply in single-tenant mode only — multi-tenant requests must
+ * always present a key so the tenant can be resolved before any handler runs.
  */
 const AUTH_SKIP_PATHS = new Set([
   '/api/v1/health',
-  '/api/v1/admin/dashboard-stats',
-  '/api/v1/admin/pubsub/presence',
-  '/api/v1/admin/pubsub/topics',
-  '/api/v1/admin/pubsub/muted',
   '/api/v1/admin/personality/profiles',
   '/api/v1/admin/identity',
+]);
+
+/**
+ * Deployment-wide admin reads: authenticate AND require a trusted caller
+ * (loopback / admin key). An untrusted client-key identity must not read the
+ * whole instance's dashboard or pubsub presence even if a downstream route
+ * list is permissive.
+ */
+const TRUSTED_ADMIN_READ_PATHS = new Set([
+  '/admin/dashboard-stats',
+  '/api/v1/admin/dashboard-stats',
+  '/admin/pubsub/presence',
+  '/api/v1/admin/pubsub/presence',
+  '/admin/pubsub/topics',
+  '/api/v1/admin/pubsub/topics',
+  '/admin/pubsub/muted',
+  '/api/v1/admin/pubsub/muted',
 ]);
 
 /**
@@ -129,8 +145,10 @@ export function createCallerAuthMiddleware(): (c: Context, next: Next) => Promis
 
     // Single-tenant mode (default).
     // A resolved caller (loopback, admin key, mapped client key, legacy env
-    // key) is sufficient.
-    if (caller) {
+    // key) is sufficient, except for deployment-wide admin reads which also
+    // require the caller to be trusted.
+    const requiresTrustedCaller = TRUSTED_ADMIN_READ_PATHS.has(c.req.path);
+    if (caller && (!requiresTrustedCaller || caller.trusted)) {
       return proceed();
     }
 

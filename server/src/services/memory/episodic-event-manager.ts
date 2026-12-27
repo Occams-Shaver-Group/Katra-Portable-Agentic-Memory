@@ -19,7 +19,7 @@ import { llmService } from '../infrastructure/llm-service.js';
 import type { Db, Collection } from 'mongodb';
 import { ValenceTagger } from '../../kernel/affect/valence-tagger.js';
 import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
-import { getCaller } from '../../kernel/auth/caller-identity.js';
+import { resolveUserId } from '../../kernel/auth/caller-identity.js';
 import { getMemoryIngestHooks } from './memory-ingest-hooks.js';
 import { propositionOf, type Proposition } from './proposition-key.js';
 import { episodicPropositionFilter, buildEpisodicMergeUpdate } from './proposition-merge.js';
@@ -157,11 +157,48 @@ export interface EventCreationResult {
 }
 
 /**
+ * Fields a caller may never set on an existing event when a duplicate update
+ * merges its metadata over the stored document: lifecycle flags, processing
+ * state, decay/retrieval state, source provenance, affect tags and counters.
+ */
+const SERVER_OWNED_DUPLICATE_METADATA_KEYS = [
+  'processed',
+  'processed_at',
+  'processing_results',
+  'processing_failed',
+  'processing_error',
+  'processing_failed_at',
+  'retry_count',
+  'created_at',
+  'updated_at',
+  'cascade_depth',
+  'processing_version',
+  'duplicate_prevention_applied',
+  'access_count',
+  'source',
+  'terminal_failure',
+  'retrieval_strength',
+  'decay_exponent',
+  'emotional_tags',
+  'last_accessed_at',
+  'affect',
+];
+
+/**
  * Strip internal fields from caller-supplied metadata to prevent
  * injection of `processed`, `created_at`, `cascade_depth`, etc.
+ *
+ * `forUpdate` applies the stricter server-owned block list used when a
+ * duplicate event's metadata is merged over an existing stored document.
  */
-function sanitizeCallerMetadata(meta: Record<string, unknown>): Record<string, unknown> {
-  const blocked = ['processed', 'created_at', 'updated_at', 'cascade_depth', 'processing_version', 'duplicate_prevention_applied'];
+function sanitizeCallerMetadata(
+  meta: Record<string, unknown> | null | undefined,
+  options: { forUpdate?: boolean } = {},
+): Record<string, unknown> {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return {};
+  const blocked = options.forUpdate
+    ? SERVER_OWNED_DUPLICATE_METADATA_KEYS
+    : ['processed', 'created_at', 'updated_at', 'cascade_depth', 'processing_version', 'duplicate_prevention_applied'];
   const safe: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(meta)) {
     if (!blocked.includes(k)) safe[k] = v;
@@ -247,10 +284,12 @@ export class EpisodicEventManager {
     const existingEvent = existingDocument as unknown as StoredEpisodicEvent | null;
 
     if (existingEvent) {
-      // Update metadata if needed
+      // Update metadata if needed. Caller metadata is sanitized on this path
+      // too, otherwise a duplicate submission could overwrite server-owned
+      // state (processed, source, decay/retrieval fields, affect tags, ...).
       const updatedMetadata = {
         ...existingEvent.metadata,
-        ...eventData.metadata,
+        ...sanitizeCallerMetadata(eventData.metadata, { forUpdate: true }),
         updated_at: new Date(),
         access_count: (existingEvent.metadata.access_count || 0) + 1,
         duplicate_prevention_applied: [
@@ -626,19 +665,16 @@ export class EpisodicEventManager {
 
   /**
    * Get events for a specific session, scoped to a user.
-   * Defaults the identity to the current caller so cross-user session reads
-   * are impossible unless an internal caller explicitly names a userId.
+   * The identity defaults to the current caller; an explicit userId is
+   * honored for trusted callers only, so an untrusted caller cannot read
+   * another identity's session events.
    */
   async getSessionEvents(sessionId: string, limit: number = 10, userId?: string): Promise<StoredEpisodicEvent[]> {
     let effectiveLimit = typeof limit === 'number' ? limit : 10;
     if (!Number.isFinite(effectiveLimit) || effectiveLimit <= 0) effectiveLimit = 10;
     effectiveLimit = Math.min(Math.floor(effectiveLimit), 200);
 
-    const caller = getCaller();
-    const scopedUserId =
-      typeof userId === 'string' && userId.trim().length > 0
-        ? userId.trim()
-        : caller.user_id;
+    const scopedUserId = resolveUserId(userId);
 
     const documents = await this.collection.find({
       session_id: sessionId,

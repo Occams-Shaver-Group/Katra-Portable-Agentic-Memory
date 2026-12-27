@@ -54,6 +54,7 @@
  * are still the parent's, the cap was not widened and the privacy policy is
  * still immutable.
  */
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import type { Db } from 'mongodb';
 import { getCaller, SAFE_DEFAULT_CALLER, type CallerIdentity } from '../../utils/caller-identity.js';
 import { resolveWriteScope, stripSharedId } from '../memory/write-scope-policy.js';
@@ -92,6 +93,17 @@ export const ENVELOPE_VERSION = '1.0';
 export const DEFAULT_ENVELOPE_TTL_MS = 4 * 60 * 60 * 1000;
 export const MIN_ENVELOPE_TTL_MS = 60 * 1000;
 export const MAX_ENVELOPE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Absolute policy ceilings for a verified envelope, independent of the
+ * document's own `baseline`/`bounds` (which a forger could move together).
+ * These mirror the personality configuration's documented operable ranges:
+ * relevance multiplier (k) 0..5, vector fetch limit 1..500, source-weight
+ * clamp ceiling 10 for the inherited floors.
+ */
+export const ABSOLUTE_MAX_RELEVANCE_MULTIPLIER = 5;
+export const ABSOLUTE_MAX_VECTOR_FETCH_LIMIT = 500;
+export const ABSOLUTE_MAX_FLOOR = 10;
 
 /** Where a mutation came from. */
 export type MutationSource = 'caller' | 'mode_default_bias';
@@ -274,11 +286,11 @@ export function scoringFor(
 // ── Canonical payload + hash ────────────────────────────────────────────────
 
 /**
- * The canonical payload `policy_hash` is computed over: the stored document
- * with the hash itself removed and `privacy.shared` normalised to false (a
- * statement about the scope, not about the grant). Everything else is taken as
- * stored — which is exactly what makes a tampered half of the document change
- * the hash.
+ * The canonical payload the envelope's integrity tag is computed over: the
+ * stored document with the tag itself removed and `privacy.shared` normalised
+ * to false (a statement about the scope, not about the grant). Everything else
+ * is taken as stored — which is exactly what makes a tampered half of the
+ * document change the tag.
  */
 export function envelopePayloadForHash(envelope: Record<string, unknown>): Record<string, unknown> {
   const { policy_hash: _policyHash, shared_id: _sharedId, ...rest } = envelope;
@@ -286,8 +298,36 @@ export function envelopePayloadForHash(envelope: Record<string, unknown>): Recor
   return { ...rest, privacy: { ...privacy, shared: false } };
 }
 
+/**
+ * Server-held HMAC key for envelope authenticity. Prefers a deployment secret
+ * (`KATRA_ENVELOPE_HMAC_KEY`, then the provisioned admin/env key); if none is
+ * available (local dev) a per-process random key is used, so the tag is never
+ * an unkeyed checksum that a DB writer can recompute. A document authored
+ * outside this process therefore cannot be made to verify by recomputing its
+ * hash.
+ */
+const ENVELOPE_FALLBACK_HMAC_KEY = randomBytes(32);
+
+function envelopeIntegrityKey(): Buffer {
+  const secret =
+    process.env.KATRA_ENVELOPE_HMAC_KEY || process.env.KATRA_API_KEY || process.env.MCP_API_KEY;
+  if (secret) {
+    return createHash('sha256').update(`katra:inheritance-envelope:v1:${secret}`).digest();
+  }
+  return ENVELOPE_FALLBACK_HMAC_KEY;
+}
+
+/**
+ * Authenticity tag over the canonical payload. This is a keyed HMAC-SHA256 —
+ * not a plain checksum — so only a holder of the server secret can author a
+ * document whose tag verifies. (Older unkeyed `sha256:` tags no longer verify;
+ * envelopes are regenerated from the parent on demand.)
+ */
 export function envelopePolicyHash(envelope: Record<string, unknown>): string {
-  return `sha256:${sha256Hex(stableStringify(envelopePayloadForHash(envelope)))}`;
+  const mac = createHmac('sha256', envelopeIntegrityKey())
+    .update(stableStringify(envelopePayloadForHash(envelope)))
+    .digest('hex');
+  return `hmac-sha256:${mac}`;
 }
 
 export function inheritanceEnvelopeSchemaId(): string {
@@ -352,11 +392,25 @@ export function invariantViolation(envelope: Record<string, unknown>): string | 
     return `agent_message_weight is ${String(scoring.agent_message_weight)}, not the pinned ${MESSAGE_PRIORITY}`;
   }
   const floors = (bounds.floors ?? {}) as Record<string, unknown>;
-  if (!(typeof floors.working_memory === 'number' && floors.working_memory > 0)) {
-    return `the working-memory floor was lowered to ${String(floors.working_memory)} (${IMMUTABLE_INVARIANT_NOTES.floors})`;
+  if (
+    !(
+      typeof floors.working_memory === 'number' &&
+      Number.isFinite(floors.working_memory) &&
+      floors.working_memory > 0 &&
+      floors.working_memory <= ABSOLUTE_MAX_FLOOR
+    )
+  ) {
+    return `the working-memory floor ${String(floors.working_memory)} is outside the documented range 0..${ABSOLUTE_MAX_FLOOR} (${IMMUTABLE_INVARIANT_NOTES.floors})`;
   }
-  if (!(typeof floors.vector_search === 'number' && floors.vector_search > 0)) {
-    return `the vector-search floor was lowered to ${String(floors.vector_search)} (${IMMUTABLE_INVARIANT_NOTES.floors})`;
+  if (
+    !(
+      typeof floors.vector_search === 'number' &&
+      Number.isFinite(floors.vector_search) &&
+      floors.vector_search > 0 &&
+      floors.vector_search <= ABSOLUTE_MAX_FLOOR
+    )
+  ) {
+    return `the vector-search floor ${String(floors.vector_search)} is outside the documented range 0..${ABSOLUTE_MAX_FLOOR} (${IMMUTABLE_INVARIANT_NOTES.floors})`;
   }
   if (scoring.working_memory_floor !== floors.working_memory || scoring.vector_search_floor !== floors.vector_search) {
     return 'the effective scoring does not carry the inherited floors';
@@ -392,6 +446,34 @@ export function invariantViolation(envelope: Record<string, unknown>): string | 
   }
   if (typeof baseline.k !== 'number' || typeof baseline.vector_fetch_limit !== 'number' || typeof baseline.cap_pct !== 'number') {
     return 'the baseline is missing: the documented ranges have nothing to be measured against';
+  }
+  // Absolute ceilings: an internally consistent document cannot invent a
+  // baseline outside the deployment's documented policies (e.g. k=1e9).
+  if (!(Number.isFinite(baseline.k) && baseline.k > 0 && baseline.k <= ABSOLUTE_MAX_RELEVANCE_MULTIPLIER)) {
+    return `baseline.k ${String(baseline.k)} is outside the absolute policy range (0, ${ABSOLUTE_MAX_RELEVANCE_MULTIPLIER}]`;
+  }
+  if (
+    !(
+      Number.isInteger(baseline.vector_fetch_limit) &&
+      baseline.vector_fetch_limit >= 1 &&
+      baseline.vector_fetch_limit <= ABSOLUTE_MAX_VECTOR_FETCH_LIMIT
+    )
+  ) {
+    return `baseline.vector_fetch_limit ${String(baseline.vector_fetch_limit)} is outside the absolute policy range 1..${ABSOLUTE_MAX_VECTOR_FETCH_LIMIT}`;
+  }
+  if (!(Number.isFinite(baseline.cap_pct) && baseline.cap_pct > 0 && baseline.cap_pct <= CAP_PCT_MAX)) {
+    return `baseline.cap_pct ${String(baseline.cap_pct)} is outside the absolute policy range (0, ${CAP_PCT_MAX}]`;
+  }
+  // The window must be a real TTL inside the documented grant window, not an
+  // arbitrary far-future date authored around the creation path.
+  const createdMs = typeof envelope.created_at === 'string' ? Date.parse(envelope.created_at) : NaN;
+  const expiresMs = typeof envelope.expires_at === 'string' ? Date.parse(envelope.expires_at) : NaN;
+  if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs)) {
+    return 'created_at and expires_at must be parseable timestamps';
+  }
+  const windowMs = expiresMs - createdMs;
+  if (windowMs < MIN_ENVELOPE_TTL_MS || windowMs > MAX_ENVELOPE_TTL_MS) {
+    return `the envelope window ${windowMs}ms is outside the documented ${MIN_ENVELOPE_TTL_MS}..${MAX_ENVELOPE_TTL_MS}ms`;
   }
   const allowed = Array.isArray(envelope.allowed_dimensions) ? (envelope.allowed_dimensions as string[]) : [];
   for (const dimension of allowed) {

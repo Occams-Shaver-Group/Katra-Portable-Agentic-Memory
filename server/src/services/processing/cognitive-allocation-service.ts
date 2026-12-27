@@ -388,6 +388,59 @@ export async function measureCandidateInputs(
   };
 }
 
+/**
+ * Neutral measurements for a candidate whose identity-private metrics the
+ * caller is not authorized to read. Same shape as `measureCandidateInputs`
+ * with no data disclosed.
+ */
+function neutralMeasuredInputs(): MeasuredInputs {
+  return {
+    recent_success: {
+      value: NEUTRAL_TERM,
+      source: 'default_neutral (candidate not in the mission team scope)',
+      useful: 0,
+      total: 0,
+    },
+    availability: {
+      value: 1,
+      source: 'default_neutral (candidate not in the mission team scope)',
+      active_assignments: 0,
+    },
+    load: { cycles_in_window: 0, max_cycles: maxCyclesPerWindow() },
+  };
+}
+
+/**
+ * Defense-in-depth identity pin: an untrusted caller may only measure an
+ * identity that is in this mission's team scope (itself, the portfolio owner,
+ * the mission owner, or a child granted an inheritance envelope for this
+ * mission). Trusted callers (loopback/admin) may measure any identity.
+ */
+async function candidateIsMeasurable(
+  db: Db,
+  caller: CallerIdentity,
+  userId: string,
+  missionId: string,
+  identity: string,
+  missionOwnerId: string | null,
+): Promise<boolean> {
+  if (caller.trusted) return true;
+  if (identity === caller.user_id || identity === userId) return true;
+  if (missionOwnerId && identity === missionOwnerId) return true;
+  const parents = missionOwnerId && missionOwnerId !== userId ? [userId, missionOwnerId] : [userId];
+  const grant = await db
+    .collection(COGNITIVE_TEAM_COLLECTIONS.inheritanceEnvelopes)
+    .findOne(
+      {
+        parent_identity_id: { $in: parents },
+        mission_id: missionId,
+        child_label: identity,
+      },
+      { projection: { envelope_id: 1 } },
+    );
+  return Boolean(grant);
+}
+
 // ── Allocation ──────────────────────────────────────────────────────────────
 
 /** The archive's coverage gaps as `dimension=bin` labels. */
@@ -429,9 +482,20 @@ export async function allocatePortfolio(db: Db, args: AllocationArgs): Promise<A
   if (!Array.isArray(args.candidates) || args.candidates.length === 0) {
     throw new CognitiveAllocationError('candidates must be a non-empty list of identities', 'invalid_args');
   }
-  if (args.caller && !args.caller.trusted && args.caller.user_id !== userId) {
+  // Fail closed: resolve the caller from the explicit argument or the ambient
+  // request identity, and require one. An untrusted caller may only allocate
+  // for its own identity.
+  const ambientCaller = getCaller();
+  const caller = args.caller ?? (ambientCaller !== SAFE_DEFAULT_CALLER ? ambientCaller : undefined);
+  if (!caller) {
     throw new CognitiveAllocationError(
-      `Caller '${args.caller.user_id}' may not allocate a portfolio for '${userId}'`,
+      'a caller identity is required to allocate a portfolio',
+      'forbidden',
+    );
+  }
+  if (!caller.trusted && caller.user_id !== userId) {
+    throw new CognitiveAllocationError(
+      `Caller '${caller.user_id}' may not allocate a portfolio for '${userId}'`,
       'forbidden',
     );
   }
@@ -478,9 +542,33 @@ export async function allocatePortfolio(db: Db, args: AllocationArgs): Promise<A
   }
   if (unique.length === 0) throw new CognitiveAllocationError('no usable candidate identities', 'invalid_args');
 
+  // Candidate metrics are identity-private. Scope measurement to the mission
+  // team for untrusted callers; unauthorized identities get neutral inputs
+  // without their collections being queried.
+  let missionOwnerId: string | null = null;
+  if (!caller.trusted) {
+    const missionRow = (await db
+      .collection('mission_states')
+      .findOne({ mission_id: missionId }, { projection: { owner_id: 1 } })) as { owner_id?: unknown } | null;
+    missionOwnerId = typeof missionRow?.owner_id === 'string' ? missionRow.owner_id : null;
+  }
+
   const measured = new Map<string, MeasuredInputs>();
   for (const candidate of unique) {
-    measured.set(candidate.identity, await measureCandidateInputs(db, candidate.identity, missionId, nowMs));
+    const measurable = await candidateIsMeasurable(
+      db,
+      caller,
+      userId,
+      missionId,
+      candidate.identity,
+      missionOwnerId,
+    );
+    measured.set(
+      candidate.identity,
+      measurable
+        ? await measureCandidateInputs(db, candidate.identity, missionId, nowMs)
+        : neutralMeasuredInputs(),
+    );
   }
 
   const modeCount = new Map<string, number>();

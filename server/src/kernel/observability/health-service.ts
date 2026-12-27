@@ -28,11 +28,18 @@ export async function ping_database(): Promise<boolean> {
 
 /**
  * Probe the episodic_events collection for the most recent event.
- * Returns the newest document (or `null` when the collection is empty);
- * database errors propagate to the caller's try/catch so diagnostics can
- * report the error message as before.
+ * Returns only liveness identifiers (`_id`, `timestamp`) — never stored
+ * user content, identity or session metadata. Returns `null` when the
+ * collection is empty; database errors propagate to the caller's try/catch
+ * so diagnostics can report the error message as before.
  */
-export async function get_latest_event_probe(): Promise<unknown | null> {
+export async function get_latest_event_probe(): Promise<{
+  _id?: unknown;
+  timestamp?: unknown;
+} | null> {
   const db = get_database();
-  return db.collection('episodic_events').findOne({}, { sort: { timestamp: -1 } });
+  return db.collection('episodic_events').findOne(
+    {},
+    { sort: { timestamp: -1 }, projection: { _id: 1, timestamp: 1 } },
+  );
 }

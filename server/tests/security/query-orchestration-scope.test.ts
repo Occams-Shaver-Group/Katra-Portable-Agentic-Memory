@@ -21,6 +21,7 @@ vi.mock('../../src/database/connection.js', () => ({
 }));
 
 import { queryOrchestrationService } from '../../src/services/infrastructure/query-orchestration-service.js';
+import { runWithCaller } from '../../src/kernel/auth/caller-identity.js';
 import { DEFAULT_USER_ID, invalidateScopeCache } from '../../src/services/memory/memory-scope-service.js';
 
 const ALL_TYPES_NEED = 'what is the knowledge related to entity file';
@@ -56,11 +57,13 @@ describe('query orchestration — read scope on every query', () => {
     }
   });
 
-  it('context.userId scopes every query to that user and preserves the session filter', async () => {
-    const plan = await queryOrchestrationService.buildQueryPlan(ALL_TYPES_NEED, {
-      userId: 'agent-a',
-      sessionId: 'session-7',
-    });
+  it('a trusted caller may scope every query by context.userId and preserve the session filter', async () => {
+    const plan = await runWithCaller({ user_id: 'operator', trusted: true }, () =>
+      queryOrchestrationService.buildQueryPlan(ALL_TYPES_NEED, {
+        userId: 'agent-a',
+        sessionId: 'session-7',
+      }),
+    );
     const byType = new Map(plan.queries.map((q) => [q.type, q]));
 
     for (const type of QUERY_TYPES) {
@@ -70,6 +73,19 @@ describe('query orchestration — read scope on every query', () => {
 
     expect(byType.get('episodic')!.query.session_id).toBe('session-7');
     expect(byType.get('episodic')!.query.user_id).toBe('agent-a');
+  });
+
+  it('an untrusted caller cannot scope queries to a supplied context.userId', async () => {
+    const plan = await runWithCaller({ user_id: 'agent-a', trusted: false }, () =>
+      queryOrchestrationService.buildQueryPlan(ALL_TYPES_NEED, {
+        userId: 'victim',
+        sessionId: 'session-7',
+      }),
+    );
+    for (const step of plan.queries) {
+      expect(step.query.user_id).toBe('agent-a');
+      expect(JSON.stringify(step.query)).not.toContain('victim');
+    }
   });
 
   it('empty or non-string context.userId falls back to the default user (never unscoped)', async () => {
@@ -93,7 +109,9 @@ describe('query orchestration — read scope on every query', () => {
     };
     invalidateScopeCache();
 
-    const plan = await queryOrchestrationService.buildQueryPlan(ALL_TYPES_NEED, { userId: 'agent-a' });
+    const plan = await runWithCaller({ user_id: 'operator', trusted: true }, () =>
+      queryOrchestrationService.buildQueryPlan(ALL_TYPES_NEED, { userId: 'agent-a' }),
+    );
     for (const step of plan.queries) {
       expect(step.query).not.toEqual({});
       expect(step.query).not.toHaveProperty('userId');

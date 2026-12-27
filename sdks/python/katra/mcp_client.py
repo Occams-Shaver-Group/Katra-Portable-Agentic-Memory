@@ -313,18 +313,22 @@ class KatraMCPClient:
             self._session_id = sid
             _LOGGER.debug("Got session-id: %s", sid)
 
-        # Auth check.
+        # Auth check. Response bodies may contain user memory content or
+        # server internals, so report only status and length (same policy as
+        # _parse_response).
         if raw_resp.status_code in (401, 403):
             raise KatraAuthError(
                 f"Authentication failed (HTTP {raw_resp.status_code}) — "
-                f"check your api_key. Server response: {raw_resp.text[:300]}",
+                f"check your api_key (response body omitted; "
+                f"{len(raw_resp.text)} bytes)",
                 status_code=raw_resp.status_code,
             )
 
         # Non-200 that isn't auth.
         if raw_resp.status_code >= 400:
             raise KatraError(
-                f"Server returned HTTP {raw_resp.status_code}: {raw_resp.text[:300]}",
+                f"Server returned HTTP {raw_resp.status_code} "
+                f"(response body omitted; {len(raw_resp.text)} bytes)",
                 status_code=raw_resp.status_code,
             )
 

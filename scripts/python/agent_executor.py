@@ -17,10 +17,11 @@ Approval Flow:
   → executor picks up "approved" task → executes → marks completed
 """
 
-import json, os, time, argparse, sys, math
+import json, os, time, argparse, sys, math, subprocess
 from datetime import datetime, timezone
 from urllib.request import urlopen, Request
 from urllib.error import URLError
+from urllib.parse import urlsplit, unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from authority_matrix import gate_action, can_act_autonomously
@@ -75,11 +76,40 @@ def _mongo_query(js):
             "KATRA_MONGO_URI is required (set it in the environment); "
             "this script refuses to fall back to a bundled credential"
         )
-    mongo = _client.containers.get('katra-mongo')
-    exec_id = _client.api.exec_create(mongo.id,
-        ['mongosh', uri,
-         '--quiet', '--eval', js])
-    return _client.api.exec_start(exec_id['Id']).decode('utf-8', errors='replace')
+    db_name = unquote(urlsplit(uri).path.lstrip("/")) or "katra"
+
+    # Credentials travel only in the script on stdin — never in the host or
+    # container process argv. mongosh connects from the script with --nodb,
+    # and the original query runs with `db` bound to the authenticated handle.
+    script = (
+        f"const __katraConn = new Mongo({_js_literal(uri)});\n"
+        f"const __katraDb = __katraConn.getDB({_js_literal(db_name)});\n"
+        "(function (db) {\n"
+        f"{js}\n"
+        "})(__katraDb);\n"
+    )
+    env = os.environ.copy()
+    # The docker CLI child does not need Mongo credentials; keep them out of
+    # its environment as well as every process argv.
+    for key in ("KATRA_MONGO_URI", "MONGODB_URI", "MONGO_URI", "MONGO_PASS"):
+        env.pop(key, None)
+    docker_socket = os.environ.get("KATRA_DOCKER_SOCKET")
+    if docker_socket and not env.get("DOCKER_HOST"):
+        env["DOCKER_HOST"] = docker_socket
+
+    result = subprocess.run(
+        ["docker", "exec", "-i", "katra-mongo", "mongosh", "--nodb", "--quiet", "/dev/stdin"],
+        input=script,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()[-400:]
+        detail = detail.replace(uri, "<redacted-mongo-uri>")
+        raise RuntimeError(f"mongo query failed: {detail}")
+    return result.stdout
 
 def discover_task():
     """Find tasks assigned to this agent that need action."""

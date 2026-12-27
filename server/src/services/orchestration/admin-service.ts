@@ -189,19 +189,21 @@ const buildCollectionFilter = (
   base: Record<string, any>,
   textClauses: Array<Record<string, any>> | null,
 ): Record<string, any> => {
+  let clauses = textClauses ?? [];
   if (col === 'knowledge_nodes' || col === 'reflective_journals') {
-    const clauses = (textClauses ?? []).filter((c) => {
+    clauses = clauses.filter((c) => {
       const k = Object.keys(c)[0];
       return k === 'name' || k === 'narrative';
     });
-    const textFilter = clauses.length > 0 ? { $or: clauses } : {};
-    // The base scope/user filter must always apply: combine both with $and
-    // rather than replacing base with the keyword $or.
-    if (Object.keys(base).length === 0) return textFilter;
-    if (Object.keys(textFilter).length === 0) return { ...base };
-    return { $and: [base, textFilter] };
   }
-  return { ...base, ...(textClauses ? { $or: textClauses } : {}) };
+  const textFilter = clauses.length > 0 ? { $or: clauses } : {};
+  // The base scope/user filter must always apply: combine both with $and
+  // rather than replacing base with the keyword $or. A shallow spread is not
+  // enough: in hybrid scope mode `base` itself carries a top-level `$or`, so
+  // spreading the keyword clauses over it silently drops the scope predicate.
+  if (Object.keys(base).length === 0) return textFilter;
+  if (Object.keys(textFilter).length === 0) return { ...base };
+  return { $and: [base, textFilter] };
 };
 
 // Map a raw Mongo doc to the response shape. `content` is polymorphic across
@@ -692,6 +694,9 @@ export async function getMemorySearch(
         const semanticUserId = isAdmin ? user_id : '';
         const semanticOptions: Record<string, any> = { limit };
         if (Object.keys(base).length > 0) semanticOptions.keywordFilter = base;
+        // Cross-user admin search has no user_id predicate; authorize it
+        // explicitly so searchSimilar fails closed for accidental unscoped reads.
+        if (isAdmin && !semanticUserId) semanticOptions.allowCrossUser = true;
         for (const col of cols) {
           const hits = await embeddingService.searchSimilar(
             col,
@@ -1596,8 +1601,11 @@ export async function putLlmConfig(body: any): Promise<AdminResult> {
   try {
     const { provider, api_key, base_url, model } = body;
 
-    if (!provider) {
+    if (typeof provider !== 'string' || !provider.trim()) {
       return reply({ success: false, error: 'provider is required (deepseek, openai, moonshot, ollama, custom)' }, 400);
+    }
+    if (api_key !== undefined && api_key !== null && typeof api_key !== 'string') {
+      return reply({ success: false, error: 'api_key must be a string' }, 400);
     }
 
     // Apply defaults for known providers
@@ -1624,7 +1632,10 @@ export async function putLlmConfig(body: any): Promise<AdminResult> {
       return reply({ success: false, error: 'base_url and model are required' }, 400);
     }
 
-    // Save to DB
+    // Save to DB — save_llm_config_to_db seals the provider key with AES-256-GCM
+    // when a server secret is configured and never persists it in plaintext
+    // (without a secret the key is kept in memory only, never written to Mongo).
+    // nosemgrep -- at-rest encryption happens inside save_llm_config_to_db; verified by security-rescan-b1-admin-memory-search.test.ts
     await save_llm_config_to_db(cfg);
 
     // Apply live (replaces all providers)

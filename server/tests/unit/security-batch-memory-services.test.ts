@@ -163,7 +163,7 @@ describe('WorkingMemoryService — tenant_id persistence and enforcement', () =>
 });
 
 describe('EpisodicEventManager.getSessionEvents — user scoping', () => {
-  it('scopes the query to the caller by default and accepts an explicit userId', async () => {
+  it('scopes the query to the caller by default and only honors an explicit userId for trusted callers', async () => {
     state.db = {
       collection: () => ({
         find: (filter: any) => {
@@ -184,7 +184,16 @@ describe('EpisodicEventManager.getSessionEvents — user scoping', () => {
       );
       expect(state.lastFilter).toEqual({ session_id: 'sess-1', user_id: 'alice' });
 
-      await manager.getSessionEvents('sess-1', 5, 'bob');
+      // An untrusted caller cannot name another identity's session.
+      await runWithCaller({ user_id: 'alice', trusted: false }, () =>
+        manager.getSessionEvents('sess-1', 5, 'bob'),
+      );
+      expect(state.lastFilter).toEqual({ session_id: 'sess-1', user_id: 'alice' });
+
+      // A trusted caller explicitly naming a user is honored.
+      await runWithCaller({ user_id: 'operator', trusted: true }, () =>
+        manager.getSessionEvents('sess-1', 5, 'bob'),
+      );
       expect(state.lastFilter).toEqual({ session_id: 'sess-1', user_id: 'bob' });
     } finally {
       manager.destroy();

@@ -276,9 +276,24 @@ describe('POST /ingest — caller pinning and write scope', () => {
     expect(state.dispatches[0].shared_id).toBeUndefined();
   });
 
-  it('an explicit shared_id is honored', async () => {
+  it('an untrusted caller cannot choose another shared scope', async () => {
     const res = await post(
       AGENT_A_KEY,
+      '/api/v1/ingestion/ingest',
+      ingestBody({ shared_id: 'team-x' }),
+    );
+    expect(res.status).toBe(200);
+    expect(state.extractions[0].shared_id).toBe('my-team');
+    expect(state.dispatches[0].shared_id).toBe('my-team');
+  });
+
+  it('a trusted caller (admin key) may choose an explicit shared_id', async () => {
+    process.env.MCP_API_KEY = LEGACY_MCP_KEY;
+    process.env.KATRA_API_KEY = ADMIN_KEY;
+    await ensureApiKeys();
+
+    const res = await post(
+      ADMIN_KEY,
       '/api/v1/ingestion/ingest',
       ingestBody({ shared_id: 'team-x' }),
     );

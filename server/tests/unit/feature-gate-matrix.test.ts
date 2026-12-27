@@ -432,6 +432,11 @@ describe('debug-endpoints gate (KATRA_ENABLE_DEBUG_ENDPOINTS, module-load)', () 
     const keyManager = await import('../../src/kernel/auth/api-key-manager.js');
     keyManager.clearClientKeyIdentities();
     keyManager.registerClientKeyIdentity(keyManager.hashApiKey(AUTH_KEY), 'debug-gate-operator');
+    // The debug endpoints require a trusted caller; present AUTH_KEY as the
+    // admin key (and an MCP key so ensureApiKeys() initialises from env).
+    process.env.KATRA_API_KEY = AUTH_KEY;
+    process.env.MCP_API_KEY = `${AUTH_KEY}-mcp`;
+    await keyManager.ensureApiKeys();
 
     const { create_memory_routes } = await import('../../src/routes/memory-routes.js');
     const app = new Hono();
@@ -446,9 +451,13 @@ describe('debug-endpoints gate (KATRA_ENABLE_DEBUG_ENDPOINTS, module-load)', () 
   }
 
   async function requestDebugCounts(app: any) {
-    return app.request('http://localhost/api/v1/memory/debug/counts', {
-      headers: { Authorization: `Bearer ${AUTH_KEY}` },
-    });
+    const { runWithCaller } = await import('../../src/kernel/auth/caller-identity.js');
+    return runWithCaller(
+      { user_id: 'debug-gate-operator', trusted: true, resolved: true },
+      () => app.request('http://localhost/api/v1/memory/debug/counts', {
+        headers: { Authorization: `Bearer ${AUTH_KEY}` },
+      }),
+    );
   }
 
   it('returns 403 with the disabled body when the flag is unset at module load', async () => {

@@ -12,6 +12,7 @@
  */
 
 import { get_database } from '../auth/db-provider.js';
+import { getCaller } from '../auth/caller-identity.js';
 import { assertVaultCollectionAllowed } from '../vault/denylist.js';
 import { bestCosine, blendedScore } from './vector-ranking.js';
 
@@ -516,6 +517,7 @@ export class EmbeddingService {
       keywordFilter?: any;
       semanticWeight?: number;
       maxAgeDays?: number;
+      allowCrossUser?: boolean;
     } = {}
   ): Promise<Array<EmbeddingDocument & { score: number }>> {
     const {
@@ -523,12 +525,31 @@ export class EmbeddingService {
       keywordFilter = {},
       semanticWeight = 0.6,
       maxAgeDays = 365,
+      allowCrossUser = false,
     } = options;
 
     // Guard (embedding read path): this generic reader returns document
     // content from any named collection; denylisted vault collections must
     // never be read through it. Synchronous and DB-free.
     assertVaultCollectionAllowed(collection, 'embedding-service:searchSimilar');
+
+    // Fail closed: an unscoped query returns every identity's memory content.
+    // A query must carry a user_id, an explicit scope filter (keywordFilter),
+    // or be an explicitly authorized cross-user search by a trusted caller
+    // (admin/loopback). Checked before model loading or any DB read.
+    const normalizedUserId = typeof userId === 'string' ? userId.trim() : '';
+    const hasKeywordFilter =
+      keywordFilter !== null &&
+      typeof keywordFilter === 'object' &&
+      !Array.isArray(keywordFilter) &&
+      Object.keys(keywordFilter).length > 0;
+    const caller = getCaller();
+    const crossUserAuthorized = allowCrossUser === true && caller.trusted === true;
+    if (!normalizedUserId && !hasKeywordFilter && !crossUserAuthorized) {
+      throw new Error(
+        'embedding-service.searchSimilar: refusing unscoped cross-user search (user_id, scope filter, or trusted cross-user authorization required)',
+      );
+    }
 
     const modelReady = await this.ensureModel();
     if (!modelReady) return [];
@@ -539,11 +560,11 @@ export class EmbeddingService {
     try {
       const db = get_database();
 
-      // Build filter: (optional) user scope + has embedding + optional keyword
-      // pre-filter. userId may be empty for cross-user admin search.
+      // Build filter: user scope + has embedding + optional scope/keyword
+      // pre-filter. Cross-user admin search is opt-in and caller-authorized.
       const filterConditions: any[] = [{ embedding: { $exists: true } }];
-      if (userId) filterConditions.unshift({ user_id: userId });
-      if (Object.keys(keywordFilter).length > 0) {
+      if (normalizedUserId) filterConditions.unshift({ user_id: normalizedUserId });
+      if (hasKeywordFilter) {
         filterConditions.push(keywordFilter);
       }
       const baseFilter: any = filterConditions.length > 1

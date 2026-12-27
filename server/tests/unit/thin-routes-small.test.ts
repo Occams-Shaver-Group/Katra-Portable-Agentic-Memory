@@ -133,18 +133,30 @@ describe('kernel health-service probes', () => {
     await expect(ping_database()).resolves.toBe(false);
   });
 
-  it('get_latest_event_probe returns the most recent episodic event doc', async () => {
+  it('get_latest_event_probe returns only liveness fields for the most recent event', async () => {
     await fake.collection('episodic_events').insertOne({
-      id: 'old',
+      _id: 'old',
       timestamp: new Date('2026-01-01T00:00:00Z'),
+      content: { message: 'old secret' },
+      user_id: 'alice',
     });
     await fake.collection('episodic_events').insertOne({
-      id: 'new',
+      _id: 'new',
       timestamp: new Date('2026-06-01T00:00:00Z'),
+      content: { message: 'PRIVATE-USER-CONTENT' },
+      user_id: 'alice',
+      session_id: 'sess-secret',
     });
 
     const probe = await get_latest_event_probe();
-    expect(probe).toMatchObject({ id: 'new' });
+    expect(probe).toMatchObject({
+      _id: 'new',
+      timestamp: new Date('2026-06-01T00:00:00Z'),
+    });
+    expect(probe).not.toHaveProperty('content');
+    expect(probe).not.toHaveProperty('user_id');
+    expect(probe).not.toHaveProperty('session_id');
+    expect(JSON.stringify(probe)).not.toContain('PRIVATE-USER-CONTENT');
   });
 
   it('get_latest_event_probe returns null when no events exist', async () => {

@@ -39,10 +39,12 @@ export class EpistemicLedgerService {
     // Fail closed on an unresolvable `supersedes` link. Recording the link while
     // leaving the target in its old status would make both the superseded entry
     // and its correction read as current. Validated BEFORE any write so a bad
-    // link cannot leave a partially-applied correction behind.
+    // link cannot leave a partially-applied correction behind. The target must
+    // belong to the same mission: entry_id is globally unique, and resolving it
+    // across missions would let a caller flip another mission's entry status.
     if (draft.supersedes) {
       const target = await this.collection().findOne(
-        { entry_id: draft.supersedes },
+        { entry_id: draft.supersedes, mission_id: entry.mission_id },
         { projection: { entry_id: 1 } },
       );
       if (!target) throw new Error(`supersedes target not found: ${draft.supersedes}`);
@@ -55,10 +57,11 @@ export class EpistemicLedgerService {
     await this.collection().insertOne(entry);
 
     // Honour the link: the superseded entry keeps its content, only its status
-    // moves. Without this, `supersedes` was recorded but never applied.
+    // moves. Without this, `supersedes` was recorded but never applied. Scoped
+    // to the same mission as the new entry.
     if (draft.supersedes) {
       await this.collection().updateOne(
-        { entry_id: draft.supersedes },
+        { entry_id: draft.supersedes, mission_id: entry.mission_id },
         { $set: { status: 'superseded' as EntryStatus, updated_at: new Date().toISOString() } },
       );
     }
@@ -130,9 +133,14 @@ export class EpistemicLedgerService {
   async supersede(oldEntryId: string, newEntry: LedgerEntryDraft): Promise<LedgerEntry> {
     const old = await this.getEntry(oldEntryId);
     if (!old) throw new Error(`supersede target not found: ${oldEntryId}`);
+    if (old.mission_id !== newEntry.mission_id) {
+      throw new Error(
+        `cannot supersede entry from another mission: ${oldEntryId} belongs to ${old.mission_id}`,
+      );
+    }
     const created = await this.appendEntry({ ...newEntry, supersedes: oldEntryId });
     await this.collection().updateOne(
-      { entry_id: oldEntryId },
+      { entry_id: oldEntryId, mission_id: old.mission_id },
       { $set: { status: 'superseded' as EntryStatus, updated_at: new Date().toISOString() } },
     );
     await emitMissionEvent(this.db, {

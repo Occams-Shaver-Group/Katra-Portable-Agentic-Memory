@@ -75,6 +75,16 @@ export interface ExtractionContext {
   extraction_focus?: string;
 }
 
+const CREDENTIAL_LABEL_PATTERN =
+  /((?:api[_-]?key|apikey|token|access_token|secret|client_secret|password|passwd)\s*[:=]\s*["']?)[a-zA-Z0-9_\-]{16,}(["']?)/gi;
+const CREDENTIAL_KEY_NAME =
+  /^(?:api[_-]?key|apikey|token|access_token|secret|client_secret|password|passwd)$/i;
+
+/** Replace credential-looking values with a full redaction marker. */
+function redactCredentialPatterns(text: string): string {
+  return text.replace(CREDENTIAL_LABEL_PATTERN, '$1[REDACTED]$2');
+}
+
 class ExtractionService {
   /**
    * Main entry point: extract structured data from text.
@@ -340,33 +350,11 @@ class ExtractionService {
       }
     }
     
-    // 5. Extract credentials / API keys / tokens (with masking)
-    const credentialPatterns = [
-      { pattern: /(?:api[_-]?key|apikey)\s*[:=]\s*["']?([a-zA-Z0-9_\-]{16,})["']?/i, key: 'api_key' },
-      { pattern: /(?:token|access_token)\s*[:=]\s*["']?([a-zA-Z0-9_\-]{16,})["']?/i, key: 'token' },
-      { pattern: /(?:secret|client_secret)\s*[:=]\s*["']?([a-zA-Z0-9_\-]{16,})["']?/i, key: 'secret' },
-    ];
-    for (const { pattern, key } of credentialPatterns) {
-      const match = input_text.match(pattern);
-      if (match && match[1]) {
-        const masked = match[1].slice(0, 4) + '****' + match[1].slice(-4);
-        semantic_facts.push({
-          id: uuidv4(),
-          fact_key: key,
-          fact_value: masked,
-          context: `Credential reference (masked) from session ${context.session_id}`,
-          confidence: 0.95,
-          fact_type: 'credential',
-          properties: {
-            certainty_level: 'stated',
-            importance: 'critical',
-            actionability: 'actionable',
-            extraction_method: 'pattern_credential_masked'
-          }
-        });
-      }
-    }
-    
+    // 5. Credentials / API keys / tokens are intentionally NOT persisted to
+    // semantic memory (not even partially masked): any clear-text prefix/suffix
+    // is still sensitive secret material and would be preferentially recalled
+    // as a critical/actionable fact. Secrets belong in the vault.
+
     // 6. Extract email addresses
     const emailPattern = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
     const emails = input_text.match(emailPattern) || [];
@@ -545,25 +533,31 @@ class ExtractionService {
     });
 
     // Transform knowledge into semantic facts
-    const semantic_facts: ExtractedSemanticFact[] = (llm_result.knowledge || []).map((knowledge: any) => ({
-      id: uuidv4(),
-      fact_key: knowledge.knowledge_type || 'general_knowledge',
-      fact_value: knowledge.content,
-      context: knowledge.context || `Extracted from session ${context.session_id}`,
-      confidence: knowledge.confidence || 0.7,
-      fact_type: knowledge.knowledge_type || 'general',
-      properties: {
-        certainty_level: knowledge.attributes?.certainty || 'likely',
-        importance: knowledge.attributes?.importance || 'useful',
-        actionability: knowledge.attributes?.actionability || 'reference',
-        emotional_weight: knowledge.attributes?.emotional_context || 'neutral',
-        expertise_level: knowledge.attributes?.expertise_level || 'general',
-        change_frequency: knowledge.attributes?.stability || 'static',
-        sharing_context: knowledge.attributes?.scope || 'personal',
-        domain: knowledge.domain,
-        original_content: knowledge.content
-      }
-    }));
+    const semantic_facts: ExtractedSemanticFact[] = (llm_result.knowledge || []).map((knowledge: any) => {
+      const content =
+        typeof knowledge.content === 'string'
+          ? redactCredentialPatterns(knowledge.content)
+          : knowledge.content;
+      return {
+        id: uuidv4(),
+        fact_key: knowledge.knowledge_type || 'general_knowledge',
+        fact_value: content,
+        context: knowledge.context || `Extracted from session ${context.session_id}`,
+        confidence: knowledge.confidence || 0.7,
+        fact_type: knowledge.knowledge_type || 'general',
+        properties: {
+          certainty_level: knowledge.attributes?.certainty || 'likely',
+          importance: knowledge.attributes?.importance || 'useful',
+          actionability: knowledge.attributes?.actionability || 'reference',
+          emotional_weight: knowledge.attributes?.emotional_context || 'neutral',
+          expertise_level: knowledge.attributes?.expertise_level || 'general',
+          change_frequency: knowledge.attributes?.stability || 'static',
+          sharing_context: knowledge.attributes?.scope || 'personal',
+          domain: knowledge.domain,
+          original_content: content
+        }
+      };
+    });
 
     // Also create semantic facts from simple entities if they represent facts
     entities.forEach(entity => {
@@ -641,7 +635,9 @@ class ExtractionService {
       id: uuidv4(),
       event_type: 'user_communication',
       timestamp: context.timestamp,
-      description: input_text.substring(0, 200) + (input_text.length > 200 ? '...' : ''),
+      description:
+        redactCredentialPatterns(input_text).substring(0, 200) +
+        (input_text.length > 200 ? '...' : ''),
       entities_involved: entities.map(e => e.id),
       metadata: {
         session_id: context.session_id,
@@ -656,7 +652,7 @@ class ExtractionService {
     semantic_facts.push({
       id: uuidv4(),
       fact_key: 'user_statement',
-      fact_value: input_text,
+      fact_value: redactCredentialPatterns(input_text),
       context: `User communication in session ${context.session_id}`,
       confidence: 0.9,
       fact_type: 'communication',
@@ -679,7 +675,9 @@ class ExtractionService {
       semantic_facts.push({
         id: uuidv4(),
         fact_key: kvMatch[1].toLowerCase(),
-        fact_value: kvMatch[2].trim(),
+        fact_value: CREDENTIAL_KEY_NAME.test(kvMatch[1])
+          ? '[REDACTED]'
+          : redactCredentialPatterns(kvMatch[2].trim()),
         context: `Key-value pair extracted from user input in session ${context.session_id}`,
         confidence: 0.8,
         fact_type: 'attribute',

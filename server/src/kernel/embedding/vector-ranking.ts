@@ -36,8 +36,11 @@ export function timeDecay(timestamp: Date | string | null | undefined): number {
   if (!timestamp) return 0;
   const ms = new Date(timestamp).getTime();
   if (!Number.isFinite(ms)) return 0;
-  const days = (Date.now() - ms) / (1000 * 60 * 60 * 24);
-  return Math.exp(-days / DECAY_HALF_LIFE_DAYS);
+  // Clamp future-dated timestamps to age 0: without this a clock-skewed or
+  // malicious future date yields decay > 1 (unbounded), breaking the
+  // documented [0,1] range and letting recency manufacture similarity.
+  const days = Math.max(0, (Date.now() - ms) / (1000 * 60 * 60 * 24));
+  return Math.min(1, Math.exp(-days / DECAY_HALF_LIFE_DAYS));
 }
 
 /**

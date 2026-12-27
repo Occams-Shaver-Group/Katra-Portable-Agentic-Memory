@@ -922,6 +922,7 @@ describe('dual-read legacy readers', () => {
     const db = operatorAwareDb(fakeDb);
 
     const touched = await readLegacyKnowledgeRelationships(db, {
+      scopeFilter: { user_id: 'alice' },
       nodeIds: ['L1'],
       limit: 10,
       now: NOW,
@@ -944,6 +945,7 @@ describe('dual-read legacy readers', () => {
     );
 
     const targets = await readLegacyKnowledgeRelationships(db, {
+      scopeFilter: { user_id: 'alice' },
       nodeIds: ['L2', 'L3'],
       limit: 10,
       now: NOW,
@@ -951,6 +953,7 @@ describe('dual-read legacy readers', () => {
     expect(targets.map((e) => e.legacy_id)).toEqual(['e1', 'e2']);
 
     const limited = await readLegacyKnowledgeRelationships(db, {
+      scopeFilter: { user_id: 'alice' },
       nodeIds: ['L1'],
       limit: 1,
       now: NOW,
@@ -958,7 +961,12 @@ describe('dual-read legacy readers', () => {
     expect(limited.map((e) => e.legacy_id)).toEqual(['e1']);
 
     expect(
-      await readLegacyKnowledgeRelationships(db, { nodeIds: [], limit: 10, now: NOW }),
+      await readLegacyKnowledgeRelationships(db, {
+        scopeFilter: { user_id: 'alice' },
+        nodeIds: [],
+        limit: 10,
+        now: NOW,
+      }),
     ).toEqual([]);
   });
 
@@ -1011,8 +1019,8 @@ describe('explore_graph dual-read end-to-end', () => {
       label: 'Legacy Collision',
       updated_at: T2,
     });
-    // Out of scope for the node listing but referenced by an edge: the
-    // missing-endpoint lookup must still resolve its name.
+    // Out of scope for the caller: referenced by an edge, but the
+    // missing-endpoint lookup must NOT resolve another identity's node name.
     await fakeDb.collection('memory_nodes').insertOne({
       _id: 'L2',
       user_id: 'bob',
@@ -1064,10 +1072,11 @@ describe('explore_graph dual-read end-to-end', () => {
           + '\n'
           + '### Relationships\n'
           + '- Legacy Link —[derived_from]→ Unified One\n'
-          + '- Unified One —[references]→ Legacy Target',
+          + '- Unified One —[references]→ L2',
       },
     ]);
     expect(result[0].text).not.toContain('Legacy Collision');
+    expect(result[0].text).not.toContain('Legacy Target');
     expect(result[0].text).not.toContain('disconnected');
   });
 

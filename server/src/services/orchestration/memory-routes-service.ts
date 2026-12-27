@@ -45,7 +45,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { generateContentHash, generateIdempotencyKey } from '../infrastructure/content-hash-utils.js';
 import { buildScopeFilter, DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
 import { resolveWriteScope } from '../memory/write-scope-policy.js';
-import { resolveUserId, type CallerIdentity } from '../../kernel/auth/caller-identity.js';
+import { getCaller, resolveUserId, type CallerIdentity } from '../../kernel/auth/caller-identity.js';
 
 /** Result envelope returned by every service function (status + response body). */
 export interface MemoryRouteResult<T = any> {
@@ -71,6 +71,22 @@ export function debugDisabledResponse() {
         success: false,
         error: 'Debug endpoints are disabled. Set KATRA_ENABLE_DEBUG_ENDPOINTS=true to enable.'
     };
+}
+
+/**
+ * Debug diagnostics enumerate every identity and sample cross-tenant
+ * documents. They step outside the per-caller IDOR boundary by design, so
+ * they are restricted to trusted callers (loopback / admin key) even when
+ * the debug flag is enabled.
+ */
+function requireTrustedDebugCaller(): MemoryRouteResult | null {
+    if (!getCaller().trusted) {
+        return reply({
+            success: false,
+            error: 'Forbidden: debug endpoints require a trusted caller (admin or loopback)'
+        }, 403);
+    }
+    return null;
 }
 
 // ====== HEALTH ======
@@ -649,33 +665,40 @@ export async function queryEpisodicEvents(caller: CallerIdentity, query: MemoryR
  */
 export async function synthesizeMemoryContext(body: any): Promise<MemoryRouteResult> {
     try {
-        const { user_id, session_id, query, context_type = 'conversational' } = body;
+        const { user_id: requestedUserId, session_id, query, context_type = 'conversational' } = body ?? {};
 
-        if (!user_id || !session_id || !query) {
+        if (!requestedUserId || !session_id || !query) {
             return reply({
                 success: false,
                 error: 'Missing required fields: user_id, session_id, query'
             }, 400);
         }
 
+        // Caller-bound identity: the service itself pins untrusted callers to
+        // their own user_id and applies the same scope filter as every other
+        // memory read, so a raw body.user_id can never cross identities even
+        // if a caller reaches this function outside the route adapter.
+        const user_id = resolveUserId(requestedUserId);
+
         const db = get_database();
+        const scopeFilter = await buildScopeFilter(user_id);
 
         // Get recent episodic events
         const episodic_memories = await db.collection('episodic_events')
-            .find({ user_id })
+            .find(scopeFilter)
             .sort({ timestamp: -1 })
             .limit(10)
             .toArray();
 
         // Get semantic facts
         const semantic_facts = await db.collection('semantic_facts')
-            .find({ user_id })
+            .find(scopeFilter)
             .sort({ confidence: -1 })
             .limit(5)
             .toArray();
 
-        // Get working memory
-        const working_memory = await working_memory_service.get_session_memory(DEFAULT_USER_ID, session_id, 5);
+        // Get working memory for the resolved caller identity
+        const working_memory = await working_memory_service.get_session_memory(user_id, session_id, 5);
 
         const enhanced_context = {
             original_query: query,
@@ -1190,6 +1213,8 @@ export async function getDebugCounts(): Promise<MemoryRouteResult> {
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
+        const denied = requireTrustedDebugCaller();
+        if (denied) return denied;
 
         const db = get_database();
 
@@ -1843,6 +1868,8 @@ export async function getDebugNodes(): Promise<MemoryRouteResult> {
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
+        const denied = requireTrustedDebugCaller();
+        if (denied) return denied;
 
         const db = get_database();
 
@@ -1889,6 +1916,8 @@ export async function getDebugRelationships(): Promise<MemoryRouteResult> {
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
+        const denied = requireTrustedDebugCaller();
+        if (denied) return denied;
 
         const db = get_database();
 

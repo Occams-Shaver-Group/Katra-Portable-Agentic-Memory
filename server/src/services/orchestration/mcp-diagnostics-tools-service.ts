@@ -19,6 +19,7 @@ import { embeddingService } from '../infrastructure/embedding-service.js';
 import { MemoryIntegrityService } from '../infrastructure/memory-integrity.js';
 import { getMemoryScope, invalidateScopeCache } from '../memory/memory-scope-service.js';
 import { isKatraAuthConfigured } from '../../utils/api-key-manager.js';
+import { getCaller } from '../../kernel/auth/caller-identity.js';
 
 /** Structural text-content shape — no dependency on the MCP SDK. */
 type TextContent = { type: 'text'; text: string };
@@ -159,6 +160,11 @@ export async function handleSetMemoryScope(args: unknown): Promise<TextContent[]
   if (!isKatraAuthConfigured()) {
     return [{ type: 'text', text: '⛔ set_memory_scope requires KATRA_API_KEY to be configured. This is an admin-level operation.' }];
   }
+  // A configured admin key is not authorization: the CALLER must be trusted
+  // (loopback / admin key), not an untrusted client key or safe-default caller.
+  if (!getCaller().trusted) {
+    return [{ type: 'text', text: '⛔ Not authorized: set_memory_scope requires a trusted caller (operator).' }];
+  }
   const input = SetMemoryScopeInput.parse(args);
 
   // Validate: shared/hybrid mode requires shared_id
@@ -239,6 +245,10 @@ export async function handleConfigureLLM(args: unknown): Promise<TextContent[]> 
   // Admin-only operation — reject if KATRA_API_KEY is not configured
   if (!isKatraAuthConfigured()) {
     return [{ type: 'text', text: '⛔ configure_llm requires KATRA_API_KEY to be configured. This is an admin-level operation.' }];
+  }
+  // A configured admin key is not authorization: the CALLER must be trusted.
+  if (!getCaller().trusted) {
+    return [{ type: 'text', text: '⛔ Not authorized: configure_llm requires a trusted caller (operator).' }];
   }
   const input = ConfigureLLMInput.parse(args);
 

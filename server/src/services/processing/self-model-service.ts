@@ -185,8 +185,9 @@ export class SelfModelService {
   }
 
   async getIdentityKernel(userId: string): Promise<IdentityKernelResult> {
+    const identity = this.requireIdentity(userId, 'getIdentityKernel');
     const insights = await this.requireDb().collection('philosophical_insights').find({
-      user_id: userId,
+      user_id: identity,
       status: { $in: ['stable', 'strengthening'] },
     }).sort({ confidence: -1 }).limit(5).toArray() as unknown as PhilosophicalInsight[];
 
@@ -210,17 +211,18 @@ export class SelfModelService {
   }
 
   async generateMindWander(userId: string): Promise<MindWanderResult> {
+    const identity = this.requireIdentity(userId, 'generateMindWander');
     const db = this.requireDb();
     const nodesCollection = db.collection('knowledge_nodes');
     const edgesCollection = db.collection('knowledge_relationships');
 
-    const nodeCount = await nodesCollection.countDocuments({ user_id: userId });
+    const nodeCount = await nodesCollection.countDocuments({ user_id: identity });
     if (nodeCount === 0) {
       return { path: [], narrative: 'No knowledge graph nodes available for mind-wandering.', stored_event_id: null };
     }
 
     const randomSkip = Math.floor(Math.random() * Math.max(1, nodeCount));
-    const startNode = await nodesCollection.find({ user_id: userId }).skip(randomSkip).limit(1).toArray() as unknown as KnowledgeNode[];
+    const startNode = await nodesCollection.find({ user_id: identity }).skip(randomSkip).limit(1).toArray() as unknown as KnowledgeNode[];
     if (!startNode.length) {
       return { path: [], narrative: 'Could not find a starting node.', stored_event_id: null };
     }
@@ -237,7 +239,7 @@ export class SelfModelService {
       // used to ask only for `from_id`, so a `source`/`target` row was
       // invisible to it.
       const currentIds = nodeIdsFor(currentId);
-      const outgoingEdges = (await this.incidentEdges(edgesCollection, currentIds, userId))
+      const outgoingEdges = (await this.incidentEdges(edgesCollection, currentIds, identity))
         .filter((incident) => incident.from !== null && currentIds.includes(incident.from))
         .map((incident) => incident.edge);
 
@@ -259,7 +261,7 @@ export class SelfModelService {
 
       const nextEndpoint = otherEndpoint(selectedEdge, currentId);
       if (!nextEndpoint) break;
-      const nextNode = await this.findNodeById(nodesCollection, nextEndpoint, userId);
+      const nextNode = await this.findNodeById(nodesCollection, nextEndpoint, identity);
       if (!nextNode) break;
 
       const nextName = nextNode.properties?.name || nextNode.id || 'unknown';
@@ -273,7 +275,7 @@ export class SelfModelService {
     try {
       const eventManager = getEpisodicEventManager();
       const result = await eventManager.createEvent({
-        user_id: userId,
+        user_id: identity,
         session_id: `mindwander:${randomUUID()}`,
         event_type: 'mind_wander',
         content: {
@@ -803,11 +805,12 @@ export class SelfModelService {
    * Stored as a lightweight episodic event with type 'self_narrative'.
    */
   async recordSelfNarrative(userId: string, thought: string): Promise<void> {
+    const identity = this.requireIdentity(userId, 'recordSelfNarrative');
     try {
       const eventsCollection = this.requireDb().collection('episodic_events');
       await eventsCollection.insertOne({
         id: `narrative_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        user_id: userId,
+        user_id: identity,
         session_id: 'self-model',
         event_type: 'self_narrative',
         content: { role: 'assistant', message: thought },
@@ -829,6 +832,7 @@ export class SelfModelService {
    * connected to active goals when goals exist.
    */
   async generateGoalDirectedMindWander(userId: string, activeGoalTerms: string[] = []): Promise<MindWanderResult> {
+    const identity = this.requireIdentity(userId, 'generateGoalDirectedMindWander');
     const db = this.requireDb();
     const nodesCollection = db.collection('knowledge_nodes');
     const edgesCollection = db.collection('knowledge_relationships');
@@ -842,19 +846,19 @@ export class SelfModelService {
     if (safeTerms.length > 0) {
       const regex = new RegExp(safeTerms.join('|'), 'i');
       startNode = await nodesCollection.find({
-        user_id: userId,
+        user_id: identity,
         $or: [{ name: regex }, { 'properties.name': regex }],
       }).limit(1).toArray();
     }
 
     // Fallback to random if no goal-related nodes found
     if (startNode.length === 0) {
-      const nodeCount = await nodesCollection.countDocuments({ user_id: userId });
+      const nodeCount = await nodesCollection.countDocuments({ user_id: identity });
       if (nodeCount === 0) {
         return { path: [], narrative: 'No knowledge graph nodes for mind-wandering.', stored_event_id: null };
       }
       const randomSkip = Math.floor(Math.random() * Math.max(1, nodeCount));
-      startNode = await nodesCollection.find({ user_id: userId }).skip(randomSkip).limit(1).toArray();
+      startNode = await nodesCollection.find({ user_id: identity }).skip(randomSkip).limit(1).toArray();
     }
 
     if (!startNode.length) {
@@ -876,7 +880,7 @@ export class SelfModelService {
     // the imagination engine's distant-association walk is the one that must be
     // cycle-safe, and it is.
     for (let step = 0; step < 5; step++) {
-      const incident = await this.incidentEdges(edgesCollection, nodeIdsFor(currentNodeIdOf(currentNode)), userId);
+      const incident = await this.incidentEdges(edgesCollection, nodeIdsFor(currentNodeIdOf(currentNode)), identity);
       const edges = incident.map((entry) => entry.edge);
 
       if (edges.length === 0) break;
@@ -898,7 +902,7 @@ export class SelfModelService {
 
       const nextId = otherEndpoint(selected.edge, currentNodeIdOf(currentNode));
       if (!nextId) break;
-      const nextNode = await this.findNodeById(nodesCollection, nextId, userId);
+      const nextNode = await this.findNodeById(nodesCollection, nextId, identity);
       if (nextNode) {
         path.push((nextNode as any).name || (nextNode as any).properties?.name || 'unknown');
         currentNode = nextNode;
@@ -915,7 +919,7 @@ export class SelfModelService {
       const eventsCollection = db.collection('episodic_events');
       const result = await eventsCollection.insertOne({
         id: `mindwander_${Date.now()}`,
-        user_id: userId,
+        user_id: identity,
         session_id: 'self-model',
         event_type: 'mind_wander',
         content: { role: 'assistant', message: narrative },

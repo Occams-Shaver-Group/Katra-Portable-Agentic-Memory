@@ -21,6 +21,11 @@
  *   sees own private rows, team rows (`shared_id === defaultSharedId`) and
  *   rows naming them in `acl.readers`; trusted callers see everything
  *   (operator view).
+ * - Overwrite (putSecret on an existing secret_id) — must pass the same
+ *   `mayManageSecret` gate as delete/rotate (trusted, private owner, or an
+ *   authenticated/resolved team member). Untrusted overwrites preserve
+ *   readers/flags (and team service/kind), so a caller cannot flip
+ *   `flags.approval_required` or wipe operator-granted ACLs.
  * - Delete / rotate — owner (`owner.user_id === caller.user_id`) or trusted.
  * - openSecretValue — owner / trusted / acl.readers member; the F6 hook.
  *   Sets `meta.last_used_at`; plaintext never leaves the function.
@@ -450,8 +455,8 @@ export function createVaultStore(opts?: {
       if (scope !== 'private' && scope !== 'team') {
         throw vaultError(`invalid scope: ${String(input.scope)}`);
       }
-      const kind = input.kind ?? 'api_key';
-      if (!ALLOWED_KINDS.has(kind)) {
+      const requestedKind = input.kind ?? 'api_key';
+      if (!ALLOWED_KINDS.has(requestedKind)) {
         throw vaultError(`invalid secret kind: ${String(input.kind)}`);
       }
 
@@ -461,8 +466,59 @@ export function createVaultStore(opts?: {
         ownerUserIdForCaller(caller, input.ownerUserId),
       );
       const secretId = `${secretIdPrefix}/${name}`;
-      const service = input.service === undefined ? null : input.service;
-      const readers = resolveReaders(caller, input.aclReaders);
+
+      const existingDoc = (await secretsCol.findOne({
+        secret_id: secretId,
+      })) as SecretDoc | null;
+      if (existingDoc && !mayManageSecret(caller, existingDoc, sharedId)) {
+        await writeAudit({
+          at: new Date().toISOString(),
+          actor: caller.user_id,
+          action: 'put',
+          secret_id: secretId,
+          service: existingDoc.service ?? null,
+          outcome: 'denied',
+          error: 'not authorized',
+        });
+        throw vaultError('not authorized for this secret');
+      }
+      const existing = existingDoc;
+      const created = existing === null;
+
+      // An untrusted overwrite must not tamper with security-sensitive
+      // metadata set by the owner/operator. Preserve readers and flags on any
+      // untrusted overwrite; for a team secret also preserve service/kind.
+      const preserveTeamFields =
+        existing !== null &&
+        !caller.trusted &&
+        existing.owner.shared_id !== undefined;
+      const service = preserveTeamFields
+        ? existing!.service ?? null
+        : input.service === undefined
+          ? null
+          : input.service;
+      const kind: SecretRecord['kind'] = preserveTeamFields
+        ? existing!.kind
+        : requestedKind;
+      const readers =
+        existing !== null && !caller.trusted
+          ? Array.isArray(existing.acl?.readers)
+            ? [...existing.acl.readers]
+            : []
+          : resolveReaders(caller, input.aclReaders);
+      const flags: SecretRecord['flags'] =
+        existing !== null && !caller.trusted
+          ? {
+              rotatable: existing.flags?.rotatable ?? true,
+              approval_required: existing.flags?.approval_required ?? true,
+            }
+          : {
+              rotatable: input.rotatable ?? true,
+              approval_required:
+                scope === 'team' && !caller.trusted
+                  ? true
+                  : input.approvalRequired ?? true,
+            };
 
       const masterKey = resolveMasterKey();
       if (!masterKey) throw new Error(MASTER_KEY_NOT_CONFIGURED);
@@ -470,11 +526,6 @@ export function createVaultStore(opts?: {
       const envelope = sealSecret(input.value, cryptoScope, masterKey);
       const now = new Date().toISOString();
 
-      const existing = await secretsCol.findOne(
-        { secret_id: secretId },
-        { projection: { 'meta.created_by': 1, 'meta.created_at': 1 } },
-      );
-      const created = existing === null;
       const priorMeta = existing as
         | { meta?: { created_by?: unknown; created_at?: unknown } }
         | null;
@@ -498,10 +549,7 @@ export function createVaultStore(opts?: {
         kind,
         envelope,
         meta,
-        flags: {
-          rotatable: input.rotatable ?? true,
-          approval_required: input.approvalRequired ?? true,
-        },
+        flags,
       };
 
       if (created) {

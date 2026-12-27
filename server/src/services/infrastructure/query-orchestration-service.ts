@@ -135,11 +135,20 @@ class QueryOrchestrationService {
     const startTime = Date.now();
     const results: QueryResult[] = [];
 
+    // Resolve identity once for every side-channel search: untrusted callers
+    // are pinned to their authenticated identity, never a supplied userId.
+    const hasRequestedUserId = queryPlan.context.userId !== undefined &&
+      queryPlan.context.userId !== null &&
+      queryPlan.context.userId !== '';
+    const resolvedUserId = hasRequestedUserId
+      ? resolveUserId(queryPlan.context.userId)
+      : undefined;
+
     // Enhanced cross-session integration
-    if (queryPlan.context.userId && queryPlan.context.sessionId) {
+    if (resolvedUserId && queryPlan.context.sessionId) {
       try {
         const crossSessionResults = await crossSessionIntegrator.findCrossSessionMemories({
-          userId: queryPlan.context.userId as string,
+          userId: resolvedUserId,
           currentSessionId: queryPlan.context.sessionId as string,
           userQuery: queryPlan.informationNeed,
           relevanceThreshold: 0.6,
@@ -164,10 +173,10 @@ class QueryOrchestrationService {
     }
 
     // Enhanced semantic search
-    if (queryPlan.context.userId) {
+    if (resolvedUserId) {
       try {
         const semanticResults = await semanticIndexer.performSemanticSearch({
-          userId: queryPlan.context.userId as string,
+          userId: resolvedUserId,
           query: queryPlan.informationNeed,
           contentTypes: ['episodic', 'semantic', 'knowledge'],
           maxResults: 15,
@@ -314,11 +323,9 @@ class QueryOrchestrationService {
   }
 
   private resolveContextUserId(context: Record<string, any>): string {
-    const contextUserId =
-      typeof context.userId === 'string' && context.userId.trim().length > 0
-        ? context.userId.trim()
-        : undefined;
-    return contextUserId ?? resolveUserId();
+    // Pin to the authenticated caller. resolveUserId honors context.userId
+    // only for trusted callers; untrusted callers stay on their own identity.
+    return resolveUserId(context.userId);
   }
 
   private async buildEpisodicQuery(informationNeed: string, context: Record<string, any>): Promise<Record<string, any>> {

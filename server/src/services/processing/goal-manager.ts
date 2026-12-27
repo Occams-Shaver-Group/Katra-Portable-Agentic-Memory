@@ -68,6 +68,7 @@ Rules:
 - Max 7 subtasks`;
 
 const STALL_THRESHOLD_HOURS = 24;
+const MAX_GOAL_TEXT_LENGTH = 4000;
 
 export class GoalManager {
   private static instance: GoalManager;
@@ -82,8 +83,23 @@ export class GoalManager {
    * Idempotent: same goal text produces same plan (content-hash dedup).
    */
   async decomposeGoal(userId: string, goalText: string): Promise<GoalPlan> {
+    // Authorize at the service boundary too (the MCP dispatch pins the caller,
+    // but this method is also reachable directly): an untrusted caller may not
+    // decompose goals for another identity, and an unresolvable owner is
+    // rejected before any DB read or LLM spend.
+    const scope = resolveGoalIdentity(userId);
+    if (!scope) throw new Error('Not authorized: a goal owner identity is required');
+    const ownerId = scope.userId;
+
+    if (typeof goalText !== 'string' || goalText.trim().length === 0) {
+      throw new Error('goal text is required');
+    }
+    if (goalText.length > MAX_GOAL_TEXT_LENGTH) {
+      throw new Error(`goal text exceeds maximum length of ${MAX_GOAL_TEXT_LENGTH} characters`);
+    }
+
     const db = get_database();
-    const decompositionHash = stableContentHash(userId, goalText);
+    const decompositionHash = stableContentHash(ownerId, goalText);
 
     // Check cache first
     const existing = await db.collection('goal_plans').findOne({ decompositionHash });
@@ -134,7 +150,7 @@ export class GoalManager {
 
     const plan: GoalPlan = {
       goalId: `goal_${Date.now()}`,
-      userId,
+      userId: ownerId,
       goalText,
       subtasks,
       decompositionHash,

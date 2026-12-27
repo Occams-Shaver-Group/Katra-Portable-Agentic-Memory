@@ -135,6 +135,12 @@ export function deriveScopeKek(
   scope: string,
   kekVersion?: number,
 ): Buffer {
+  // Fail closed on a malformed key: Node's hex decoder silently stops at the
+  // first non-hex pair, so an empty/truncated string would otherwise be fed
+  // to HKDF as IKM and derive a publicly computable KEK with no warning.
+  if (!validateMasterKey(masterKeyHex)) {
+    throw vaultError('master key must be exactly 64 hex characters (32 bytes)');
+  }
   const version = kekVersion === undefined ? DEFAULT_KEK_VERSION : kekVersion;
   // hkdfSync yields an ArrayBuffer without an encoding; wrap it so callers
   // receive a real Buffer (contract: Buffer).

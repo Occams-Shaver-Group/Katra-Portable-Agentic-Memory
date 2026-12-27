@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { getCaller, SAFE_DEFAULT_CALLER } from '../../kernel/auth/caller-identity.js';
+import { resolveUserId } from '../../kernel/auth/caller-identity.js';
 import { SelfModelService } from './self-model-service.js';
 import { getEpisodicEventManager } from '../memory/episodic-event-manager.js';
 import { SkillSynthesisService } from './skill-synthesis-service.js';
@@ -54,11 +54,9 @@ export class OperationalDistillationService {
   }
 
   private resolveCandidateIdentity(userId?: string): string {
-    const provided = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
-    if (provided) return provided;
-    const caller = getCaller();
-    if (caller !== SAFE_DEFAULT_CALLER) return caller.user_id;
-    return 'default';
+    // Caller-pinned: trusted callers may name an identity, untrusted callers
+    // are always bound to their own user_id (the supplied value is ignored).
+    return resolveUserId(userId);
   }
 
   private constructor() {}

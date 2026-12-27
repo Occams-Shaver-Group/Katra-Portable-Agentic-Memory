@@ -160,16 +160,31 @@ export class SkillRefinementService {
     // prompt (refineSkill → generateResponse). Guard sits outside the
     // catch-all so denylist blocks propagate.
     assertVaultCollectionAllowed('skill_feedback', 'skill-refinement-service:getFeedbackHistory');
+
+    // Runtime validation: TypeScript types are erased, so an object such as
+    // { $ne: null } would otherwise reach the Mongo filter as an operator and
+    // widen the read to every skill's feedback. Accept only a slug string and
+    // clamp pagination before any DB call.
+    if (typeof skillName !== 'string') {
+      throw new Error('Invalid skill name: expected a non-empty string');
+    }
+    const safeSkillName = skillName.trim();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(safeSkillName) || safeSkillName.length > 64) {
+      throw new Error('Invalid skill name: expected a lowercase slug of letters, digits and hyphens');
+    }
+    const safeLimit = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 100) : 20;
+    const safeOffset = Number.isInteger(offset) ? Math.max(offset, 0) : 0;
+
     try {
       const db = get_database();
       if (!db) return [];
 
       const collection = db.collection('skill_feedback');
       const docs = await collection
-        .find({ skill_name: skillName })
+        .find({ skill_name: safeSkillName })
         .sort({ timestamp: -1 })
-        .skip(offset)
-        .limit(limit)
+        .skip(safeOffset)
+        .limit(safeLimit)
         .toArray();
 
       return docs.map(doc => ({

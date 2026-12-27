@@ -728,7 +728,46 @@ export class StateDeltaService {
       const appliedAt = new Date().toISOString();
       const next = applyDeltaToState(current, applied, appliedAt);
       next.version = current.version + 1; // invariant #1: monotonic
-      await this.missions.advanceState(draft.mission_id, next);
+      // Atomic compare-and-set on the version read above. Two concurrent
+      // writers at the same base version can both pass the read-time checks;
+      // only the writer whose CAS matches `current.version` may advance the
+      // state. The loser never overwrites newer state and is routed to conflict.
+      const stateCas = await this.db
+        .collection<MissionState & { _id?: unknown }>(COLLECTIONS.missionStates)
+        .updateOne(
+          { mission_id: draft.mission_id, version: current.version },
+          { $set: next },
+        );
+      if (stateCas.matchedCount !== 1) {
+        // Discard the ledger rows written for this losing proposal so the
+        // ledger never carries entries for a conflict, then record conflict.
+        if (entryIds.length > 0) {
+          await this.db
+            .collection(COLLECTIONS.epistemicEntries)
+            .deleteMany({ entry_id: { $in: entryIds } });
+        }
+        const fresh = await this.missions.getMissionState(draft.mission_id);
+        const conflict: StateDelta = {
+          ...applied,
+          status: 'conflict',
+          ledger_entries: normalizedEntries,
+        };
+        delete (conflict as { applied_at?: string }).applied_at;
+        await this.deltas().updateOne(
+          { delta_id: deltaId },
+          { $set: { status: 'conflict', ledger_entries: normalizedEntries } },
+        );
+        await emitMissionEvent(this.db, {
+          mission_id: draft.mission_id,
+          event_type: 'delta.conflict',
+          delta_id: deltaId,
+          version: fresh?.version ?? current.version,
+          summary:
+            `${draft.delta_type} lost the atomic state advance against base v${draft.base_mission_version} ` +
+            `(current v${fresh?.version ?? 'unknown'})`,
+        });
+        return conflict;
+      }
       applied.status = 'accepted';
       applied.applied_at = appliedAt;
       await this.deltas().updateOne(

@@ -675,7 +675,7 @@ describe('handleExploreGraph', () => {
       $or: [{ from_id: { $in: ['n1', 'n2'] } }, { to_id: { $in: ['n1', 'n2'] } }],
     }]);
     expect(h.edgeLimits).toEqual([50]);
-    expect(h.nodeFinds[1]).toEqual({ id: { $in: ['n3', 'n-missing'] } });
+    expect(h.nodeFinds[1]).toEqual({ user_id: 'alice', id: { $in: ['n3', 'n-missing'] } });
     expect(h.nodeToArrays).toBe(2);
   });
 

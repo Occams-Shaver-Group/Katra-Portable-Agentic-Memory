@@ -34,6 +34,18 @@ export interface IngestionRouteResult<T = any> {
 const reply = <T = any>(body: T, status = 200): IngestionRouteResult<T> => ({ status, body });
 
 /**
+ * Hard caps on the work a single ingestion request may trigger. The HTTP body
+ * limit and rate limiter bound bytes and request rate, not model work: one
+ * request must not fan out into tens of thousands of LLM extractions.
+ */
+export const MAX_INGESTION_INPUT_LENGTH = 100_000;
+export const MAX_INGESTION_BATCH_ITEMS = 100;
+
+function tooLongInput(inputText: string): boolean {
+  return inputText.length > MAX_INGESTION_INPUT_LENGTH;
+}
+
+/**
  * Main ingestion endpoint - the core of Phase 3
  * POST /ingest
  */
@@ -46,6 +58,13 @@ export async function ingest(body: any): Promise<IngestionRouteResult> {
         success: false,
         error: 'input_text is required and must be a string'
       }, 400);
+    }
+
+    if (tooLongInput(body.input_text)) {
+      return reply({
+        success: false,
+        error: `input_text exceeds maximum length of ${MAX_INGESTION_INPUT_LENGTH} characters`
+      }, 413);
     }
 
     if (!body.session_id || typeof body.session_id !== 'string') {
@@ -257,6 +276,13 @@ export async function ingestBatch(body: any): Promise<IngestionRouteResult> {
       }, 400);
     }
 
+    if (body.inputs.length > MAX_INGESTION_BATCH_ITEMS) {
+      return reply({
+        success: false,
+        error: `Batch exceeds maximum of ${MAX_INGESTION_BATCH_ITEMS} items per request`
+      }, 413);
+    }
+
     const batch_id = uuidv4();
     const results = [];
     const batch_start_time = Date.now();
@@ -268,11 +294,29 @@ export async function ingestBatch(body: any): Promise<IngestionRouteResult> {
 
       try {
         // Validate individual input
-        if (!input.input_text || !input.session_id) {
+        if (!input || typeof input !== 'object' || !input.input_text || !input.session_id) {
           results.push({
             index: i,
             success: false,
             error: 'Missing required fields: input_text, session_id'
+          });
+          continue;
+        }
+
+        if (typeof input.input_text !== 'string') {
+          results.push({
+            index: i,
+            success: false,
+            error: 'input_text must be a string'
+          });
+          continue;
+        }
+
+        if (tooLongInput(input.input_text)) {
+          results.push({
+            index: i,
+            success: false,
+            error: `input_text exceeds maximum length of ${MAX_INGESTION_INPUT_LENGTH} characters`
           });
           continue;
         }
@@ -391,6 +435,13 @@ export async function validateIngestion(body: any): Promise<IngestionRouteResult
         success: false,
         error: 'input_text is required and must be a string'
       }, 400);
+    }
+
+    if (tooLongInput(body.input_text)) {
+      return reply({
+        success: false,
+        error: `input_text exceeds maximum length of ${MAX_INGESTION_INPUT_LENGTH} characters`
+      }, 413);
     }
 
     // Mock context for validation

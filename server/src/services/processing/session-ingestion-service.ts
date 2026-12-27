@@ -7,7 +7,8 @@
  * Tracks ingestion state to avoid duplicate imports across runs.
  */
 
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'fs';
+import { createReadStream, readFileSync, readdirSync, existsSync, mkdirSync, statSync, writeFileSync } from 'fs';
+import { createInterface } from 'readline';
 import { join } from 'path';
 import { homedir } from 'os';
 import { getEpisodicEventManager, EpisodicEventData } from '../memory/episodic-event-manager.js';
@@ -35,6 +36,21 @@ const SESSIONS_DIR = existsSync('/sessions')
   ? join('/sessions', 'main', 'sessions')
   : join(homedir(), '.katra', 'sessions');
 
+// Bounded ingestion: never read an unbounded session file into memory, never
+// emit an unbounded number of events from one file, and keep the persisted
+// ingestedSessions list bounded so state writes do not grow without limit.
+export const MAX_SESSION_FILE_BYTES = 5 * 1024 * 1024;
+export const MAX_SESSION_LINE_CHARS = 1024 * 1024;
+export const MAX_SESSION_MESSAGES = 1000;
+export const MAX_TRACKED_SESSIONS = 5000;
+
+export function capIngestedSessions(sessions: Iterable<string>): string[] {
+  const list = Array.from(sessions);
+  return list.length > MAX_TRACKED_SESSIONS
+    ? list.slice(list.length - MAX_TRACKED_SESSIONS)
+    : list;
+}
+
 export class SessionIngestionService {
   private static instance: SessionIngestionService;
   private state: IngestionState;
@@ -57,7 +73,18 @@ export class SessionIngestionService {
   private loadState(): IngestionState {
     try {
       if (existsSync(STATE_FILE)) {
-        return JSON.parse(readFileSync(STATE_FILE, 'utf-8'));
+        const parsed = JSON.parse(readFileSync(STATE_FILE, 'utf-8'));
+        return {
+          lastIngestedTimestamp:
+            typeof parsed?.lastIngestedTimestamp === 'string'
+              ? parsed.lastIngestedTimestamp
+              : new Date(0).toISOString(),
+          ingestedSessions: Array.isArray(parsed?.ingestedSessions)
+            ? capIngestedSessions(parsed.ingestedSessions.filter((s: unknown) => typeof s === 'string'))
+            : [],
+          totalIngested: typeof parsed?.totalIngested === 'number' ? parsed.totalIngested : 0,
+          lastRun: typeof parsed?.lastRun === 'string' ? parsed.lastRun : new Date(0).toISOString(),
+        };
       }
     } catch (e) {
       console.error('Failed to load ingestion state:', e);
@@ -97,13 +124,13 @@ export class SessionIngestionService {
   /**
    * Parse a session JSONL file and extract user/assistant messages
    */
-  private parseSessionFile(filePath: string): Array<{
+  private async parseSessionFile(filePath: string): Promise<Array<{
     sessionId: string;
     role: 'user' | 'assistant';
     message: string;
     timestamp: Date;
     context?: string;
-  }> {
+  }>> {
     const messages: Array<{
       sessionId: string;
       role: 'user' | 'assistant';
@@ -113,10 +140,29 @@ export class SessionIngestionService {
     }> = [];
     let sessionId = '';
 
+    let stats;
     try {
-      const content = readFileSync(filePath, 'utf-8');
-      for (const line of content.split('\n')) {
+      stats = statSync(filePath);
+    } catch (e) {
+      console.error(`Failed to stat session file ${filePath}:`, e);
+      return messages;
+    }
+    if (!stats.isFile()) return messages;
+    if (stats.size > MAX_SESSION_FILE_BYTES) {
+      console.warn(
+        `⚠️ Skipping oversized session file ${filePath} (${stats.size} bytes > ${MAX_SESSION_FILE_BYTES})`,
+      );
+      return messages;
+    }
+
+    let stream: ReturnType<typeof createReadStream> | null = null;
+    try {
+      stream = createReadStream(filePath, { encoding: 'utf-8' });
+      const rl = createInterface({ input: stream, crlfDelay: Infinity });
+      for await (const line of rl) {
+        if (messages.length >= MAX_SESSION_MESSAGES) break;
         if (!line.trim()) continue;
+        if (line.length > MAX_SESSION_LINE_CHARS) continue;
         try {
           const entry = JSON.parse(line);
 
@@ -166,6 +212,8 @@ export class SessionIngestionService {
       }
     } catch (e) {
       console.error(`Failed to parse session file ${filePath}:`, e);
+    } finally {
+      stream?.destroy();
     }
 
     return messages;
@@ -196,7 +244,7 @@ export class SessionIngestionService {
         // Skip already-ingested sessions
         if (ingestedSet.has(sessionName)) continue;
 
-        const messages = this.parseSessionFile(filePath);
+        const messages = await this.parseSessionFile(filePath);
         if (messages.length === 0) {
           ingestedSet.add(sessionName);
           continue;
@@ -236,7 +284,7 @@ export class SessionIngestionService {
 
         // Save state periodically (every 10 sessions)
         if (sessionsProcessed % 10 === 0) {
-          this.state.ingestedSessions = Array.from(ingestedSet);
+          this.state.ingestedSessions = capIngestedSessions(ingestedSet);
           this.state.totalIngested += messagesIngested;
           this.state.lastRun = new Date().toISOString();
           this.saveState();
@@ -244,7 +292,7 @@ export class SessionIngestionService {
       }
 
       // Final state save
-      this.state.ingestedSessions = Array.from(ingestedSet);
+      this.state.ingestedSessions = capIngestedSessions(ingestedSet);
       this.state.lastRun = new Date().toISOString();
       this.state.totalIngested += messagesIngested;
       this.saveState();

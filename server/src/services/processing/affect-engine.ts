@@ -708,8 +708,8 @@ export class AffectEngine {
     state.sources[stimulus.source] = (state.sources[stimulus.source] || 0) + 1;
     this.recordTrail(state, now);
     state.dirty = true;
-    void this.persist(identity, state);
-    return this.snapshotFor(identity, state);
+    void this.persist(key, state);
+    return this.snapshotFor(key, state);
   }
 
   /**
@@ -730,7 +730,7 @@ export class AffectEngine {
       return {
         accepted: false,
         reason: `rate-limited: a self-report was taken ${Math.round((now - last) / 1000)}s ago (1 per 60s)`,
-        state: await this.getState(identity),
+        state: await this.getState(identity, context),
       };
     }
     this.selfReportAt.set(key, now);
@@ -802,7 +802,7 @@ export class AffectEngine {
     state.baseline = nextBaseline;
     state.trail = [];
     state.dirty = true;
-    await this.persist(identity, state, true);
+    await this.persist(key, state, true);
     return { damped: true, baseline_moved: moved };
   }
 

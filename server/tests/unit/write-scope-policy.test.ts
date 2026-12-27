@@ -128,9 +128,18 @@ describe('resolveWriteScope — default shared for everything else', () => {
     expect(result.shared_id).toBe('my-team');
   });
 
-  it('honors an explicit requested shared_id', () => {
+  it('ignores an untrusted caller-supplied shared_id and uses the default scope', () => {
     const result = resolveWriteScope({
       caller: AGENT_A,
+      kind: 'event',
+      requested: { shared_id: 'team-x' },
+    });
+    expect(result.shared_id).toBe(DEFAULT_SHARED_ID);
+  });
+
+  it('honors an explicit requested shared_id for trusted callers', () => {
+    const result = resolveWriteScope({
+      caller: TRUSTED_KATRA,
       kind: 'event',
       requested: { shared_id: 'team-x' },
     });

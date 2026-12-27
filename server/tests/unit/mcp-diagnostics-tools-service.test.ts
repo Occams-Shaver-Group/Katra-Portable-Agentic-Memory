@@ -55,6 +55,11 @@ const h = vi.hoisted(() => ({
   scopeCalls: 0,
   invalidateScopeCache: vi.fn(),
   katraAuthConfigured: false,
+  caller: { user_id: 'admin', trusted: true, resolved: true } as {
+    user_id: string;
+    trusted: boolean;
+    resolved?: boolean;
+  },
 }));
 
 vi.mock('../../src/database/connection.js', () => ({
@@ -153,6 +158,10 @@ vi.mock('../../src/utils/api-key-manager.js', () => ({
   isKatraAuthConfigured: () => h.katraAuthConfigured,
 }));
 
+vi.mock('../../src/kernel/auth/caller-identity.js', () => ({
+  getCaller: () => h.caller,
+}));
+
 import {
   handleGetBackgroundStatus,
   handleGetHealth,
@@ -209,6 +218,7 @@ beforeEach(() => {
   h.scope = { mode: 'personal', shared_id: null, hybrid_visible_user_ids: [] };
   h.scopeCalls = 0;
   h.katraAuthConfigured = false;
+  h.caller = { user_id: 'admin', trusted: true, resolved: true };
 });
 
 describe('source assertions — orchestration service owns the diagnostics/config handlers', () => {
@@ -550,6 +560,23 @@ describe('handleSetMemoryScope', () => {
     expect(h.invalidateScopeCache).not.toHaveBeenCalled();
   });
 
+  it('rejects an untrusted caller even when KATRA_API_KEY is configured', async () => {
+    h.katraAuthConfigured = true;
+    h.caller = { user_id: 'agent-x', trusted: false, resolved: true };
+    const result = await handleSetMemoryScope({ mode: 'shared', shared_id: 'team-x' });
+    expect(result[0].text).toContain('requires a trusted caller');
+    expect(h.updateOneCalls).toEqual([]);
+    expect(h.invalidateScopeCache).not.toHaveBeenCalled();
+  });
+
+  it('rejects the unresolved safe-default caller even when KATRA_API_KEY is configured', async () => {
+    h.katraAuthConfigured = true;
+    h.caller = { user_id: 'katra', trusted: false, resolved: false };
+    const result = await handleSetMemoryScope({ mode: 'personal' });
+    expect(result[0].text).toContain('requires a trusted caller');
+    expect(h.updateOneCalls).toEqual([]);
+  });
+
   it('requires a shared_id for shared/hybrid mode when the current scope has none', async () => {
     h.katraAuthConfigured = true;
     h.scope = { mode: 'personal', shared_id: null, hybrid_visible_user_ids: [] };
@@ -705,6 +732,15 @@ describe('handleConfigureLLM', () => {
       type: 'text',
       text: '⛔ configure_llm requires KATRA_API_KEY to be configured. This is an admin-level operation.',
     }]);
+    expect(h.saveLLMConfig).not.toHaveBeenCalled();
+    expect(h.applyConfig).not.toHaveBeenCalled();
+  });
+
+  it('rejects an untrusted caller even when KATRA_API_KEY is configured', async () => {
+    h.katraAuthConfigured = true;
+    h.caller = { user_id: 'agent-x', trusted: false, resolved: true };
+    const result = await handleConfigureLLM({ provider: 'openai', api_key: 'sk-x' });
+    expect(result[0].text).toContain('requires a trusted caller');
     expect(h.saveLLMConfig).not.toHaveBeenCalled();
     expect(h.applyConfig).not.toHaveBeenCalled();
   });

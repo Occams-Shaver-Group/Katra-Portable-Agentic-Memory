@@ -86,9 +86,10 @@ class SemanticIndexer {
    * Build comprehensive semantic search with enhanced indexing
    */
   async performSemanticSearch(context: SemanticSearchContext): Promise<SemanticSearchResult> {
+    // Queries are drawn from private memory space (journals, reflections,
+    // conversations), so log only metadata — never the query text or caller id.
     console.log('🔍 Enhanced semantic search:', {
-      userId: context.userId,
-      query: context.query.substring(0, 50) + '...',
+      queryLength: typeof context.query === 'string' ? context.query.length : 0,
       contentTypes: context.contentTypes || ['all'],
       maxResults: context.maxResults || 20
     });

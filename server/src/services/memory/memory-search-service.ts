@@ -22,15 +22,20 @@ type TextContent = { type: 'text'; text: string };
 
 // ── Zod schemas ────────────────────────────────────────────────────
 
+/** Hard cap on caller-supplied search text: the query becomes an unanchored
+ *  regex over 11 collections when the text index is unavailable, so an
+ *  unbounded query is a cheap collection-scan DoS. */
+export const MAX_SEARCH_QUERY_LENGTH = 1000;
+
 export const SearchMemoriesInput = z.object({
-  query: z.string().min(1).describe('Search query for memories'),
+  query: z.string().min(1).max(MAX_SEARCH_QUERY_LENGTH).describe('Search query for memories'),
   user_id: z.string().optional().describe('Optional user ID to filter by'),
   limit: z.number().int().min(1).max(50).optional().default(10).describe('Max results'),
   include_retracted: z.boolean().optional().default(false).describe('Include retracted memories in results (default: false)'),
 });
 
 export const VectorSearchInput = z.object({
-  query: z.string().min(1).describe('Search query for semantic vector search'),
+  query: z.string().min(1).max(MAX_SEARCH_QUERY_LENGTH).describe('Search query for semantic vector search'),
   user_id: z.string().optional().describe('Optional user ID'),
   limit: z.number().int().min(1).max(20).optional().default(10).describe('Max results'),
   include_retracted: z.boolean().optional().default(false).describe('Include retracted memories in results (default: false)'),
@@ -86,19 +91,20 @@ export async function searchMemories(args: unknown): Promise<TextContent[]> {
   // Get scope info for output header
   const scopeConfig = await getMemoryScope();
 
-  // Utility: escape regex special chars for safe literal matching
-  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // OR-aware query regex — the text-index branch handles 'A OR B' queries,
   // but the regex fallback previously treated the whole string as ONE
   // literal pattern ("Attention: Katra" OR "Attention: Agent-A" → 0
-  // matches). Split alternatives and OR them as a single regex.
+  // matches). Split alternatives and OR them as a single regex, bounding the
+  // alternative count so one query cannot build a huge alternation.
   const buildQueryRegex = (q: string): RegExp => {
     const parts = q
+      .slice(0, MAX_SEARCH_QUERY_LENGTH)
       .split(/\s+OR\s+/i)
       .map((p) => p.trim().replace(/^["']|["']$/g, ''))
-      .filter(Boolean);
-    const alternatives = parts.length > 1 ? parts : [q];
-    return new RegExp(alternatives.map(escapeRegex).join('|'), 'i');
+      .filter(Boolean)
+      .slice(0, 20);
+    const alternatives = parts.length > 1 ? parts : [q.slice(0, MAX_SEARCH_QUERY_LENGTH)];
+    return new RegExp(alternatives.map(escape_regex).join('|'), 'i');
   };
   const safeRegex = buildQueryRegex(input.query);
 

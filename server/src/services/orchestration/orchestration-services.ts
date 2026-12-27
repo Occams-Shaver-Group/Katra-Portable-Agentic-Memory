@@ -64,15 +64,18 @@ export class DriveStateService {
       const { MotivationalEngine } = await import('../processing/motivational-engine.js');
       const engine = MotivationalEngine.get_instance();
 
+      // Caller-pinned: an untrusted caller may only recount its own events.
+      const scopedUserId = resolveUserId(userId);
+
       // Count recent events as a proxy for activity level
       const recentWindow = new Date(Date.now() - 24 * 60 * 60 * 1000);
       const eventCount = await db.collection('episodic_events').countDocuments({
-        user_id: userId,
+        user_id: scopedUserId,
         timestamp: { $gte: recentWindow },
       });
 
       const factCount = await db.collection('semantic_facts').countDocuments({
-        user_id: userId,
+        user_id: scopedUserId,
         created_at: { $gte: recentWindow },
       });
 
@@ -272,15 +275,19 @@ export class IdentityKernelService {
         return this._emptyKernel();
       }
 
+      // Caller-pinned (defense-in-depth): an untrusted caller always reads its
+      // own kernel, even when it names another identity's user_id.
+      const scopedUserId = resolveUserId(userId);
+
       // Query philosophical insights and reflection journals for identity signals
       const insights = await db.collection('philosophical_insights')
-        .find({ user_id: userId })
+        .find({ user_id: scopedUserId })
         .sort({ created_at: -1 })
         .limit(10)
         .toArray();
 
       const journals = await db.collection('reflective_journals')
-        .find({ user_id: userId })
+        .find({ user_id: scopedUserId })
         .sort({ created_at: -1 })
         .limit(3)
         .toArray();
@@ -315,7 +322,7 @@ export class IdentityKernelService {
   }
 
   async validateIdentityIntegrity(userId: string): Promise<{ valid: boolean; issues: string[] }> {
-    const kernel = await this.getIdentityKernel(userId);
+    const kernel = await this.getIdentityKernel(resolveUserId(userId));
     const issues: string[] = [];
 
     if (kernel.insights.length === 0) {
@@ -357,6 +364,17 @@ export interface ActionPolicy {
   last_updated: string;
 }
 
+/**
+ * Policies are identity-scoped: a caller only reads/writes policy state under
+ * its own resolved identity, so another identity's state_key cannot be probed
+ * or overwritten. Trusted callers resolve to their own identity here unless
+ * they operate under an explicit runWithCaller identity.
+ */
+function scopedPolicyStateKey(stateKey: string): { userId: string; stateKey: string } {
+  const userId = resolveUserId();
+  return { userId, stateKey: `${userId}:${stateKey}` };
+}
+
 export class ActionPolicyService {
   private static instance: ActionPolicyService;
 
@@ -370,8 +388,9 @@ export class ActionPolicyService {
   }
 
   getPolicyForState(stateKey: string): ActionPolicy {
+    const scoped = scopedPolicyStateKey(stateKey);
     const service = DecisionActionService.get_instance();
-    const policy = service.getPolicy(stateKey);
+    const policy = service.getPolicy(scoped.stateKey);
 
     return {
       state_key: stateKey,
@@ -389,12 +408,14 @@ export class ActionPolicyService {
       const db = get_database();
       if (!db) return;
 
-      // Store policy update in MongoDB for persistence
+      const scoped = scopedPolicyStateKey(stateKey);
+      // Store policy update in MongoDB for persistence, scoped to the caller.
       await db.collection('action_policies').updateOne(
-        { state_key: stateKey, action_id: actionId },
+        { user_id: scoped.userId, state_key: scoped.stateKey, action_id: actionId },
         {
           $set: {
-            state_key: stateKey,
+            user_id: scoped.userId,
+            state_key: scoped.stateKey,
             action_id: actionId,
             reward,
             updated_at: new Date(),

@@ -7,6 +7,8 @@
 
 import { get_database } from '../platform/connection.js';
 import { get_redis_client } from '../platform/redis-connection.js';
+import { getTenantContext } from '../tenant/tenant-context.js';
+import { getCaller } from '../auth/caller-identity.js';
 import { performance_monitor, record_cache_event } from './performance-monitoring.js';
 
 export interface QueryPattern {
@@ -204,7 +206,15 @@ export class DatabaseOptimizationService {
             return await query_func();
         }
         
-        const cache_key = `${this.cache_config.cache_key_prefix}${collection}:${query_key}`;
+        const tenantId = getTenantContext()?.tenant_id ?? '__default__';
+        const caller = getCaller();
+        const scopeKey = [
+            encodeURIComponent(tenantId),
+            encodeURIComponent(caller.user_id),
+            caller.trusted ? 'trusted' : 'untrusted',
+            caller.resolved ? 'resolved' : 'unresolved',
+        ].join(':');
+        const cache_key = `${this.cache_config.cache_key_prefix}${scopeKey}:${encodeURIComponent(collection)}:${encodeURIComponent(query_key)}`;
         
         try {
             const redis = await get_redis_client();

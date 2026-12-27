@@ -33,6 +33,23 @@ export const ALLOWED_ASSET_UPLOAD_CONTENT_TYPES: readonly string[] = [
 
 export const MAX_ASSET_LIFECYCLE_DAYS = 365;
 
+/** Reject path-like, control-character or oversized client filenames. */
+function isValidAssetFilename(filename: unknown): filename is string {
+    if (typeof filename !== 'string' || filename.trim().length === 0) return false;
+    if (filename.length > 255) return false;
+    if (
+        filename === '.' ||
+        filename === '..' ||
+        filename.includes('/') ||
+        filename.includes('\\') ||
+        filename.includes('..') ||
+        /[\u0000-\u001f\u007f]/.test(filename)
+    ) {
+        return false;
+    }
+    return true;
+}
+
 /** Result envelope returned by the service function (status + response body). */
 export interface AssetRouteResult<T = any> {
     status: number;
@@ -45,6 +62,7 @@ export interface AssetUploadUrlBody {
     session_id?: string;
     tags?: unknown;
     lifecycle_days?: unknown;
+    file_size?: unknown;
 }
 
 /**
@@ -52,7 +70,7 @@ export interface AssetUploadUrlBody {
  */
 export async function createAssetUploadUrl(body: AssetUploadUrlBody): Promise<AssetRouteResult> {
     try {
-        const { filename, content_type, session_id, tags, lifecycle_days } = body ?? {};
+        const { filename, content_type, session_id, tags, lifecycle_days, file_size } = body ?? {};
 
         if (!filename || !content_type) {
             return {
@@ -62,6 +80,45 @@ export async function createAssetUploadUrl(body: AssetUploadUrlBody): Promise<As
                     error: 'filename and content_type are required'
                 }
             };
+        }
+
+        if (!isValidAssetFilename(filename)) {
+            return {
+                status: 400,
+                body: {
+                    success: false,
+                    error: 'Invalid filename'
+                }
+            };
+        }
+
+        if (session_id !== undefined && session_id !== null && typeof session_id !== 'string') {
+            return {
+                status: 400,
+                body: {
+                    success: false,
+                    error: 'Invalid session_id'
+                }
+            };
+        }
+
+        let normalizedFileSize: number | undefined;
+        if (file_size !== undefined && file_size !== null) {
+            if (
+                typeof file_size !== 'number' ||
+                !Number.isFinite(file_size) ||
+                !Number.isInteger(file_size) ||
+                file_size <= 0
+            ) {
+                return {
+                    status: 400,
+                    body: {
+                        success: false,
+                        error: 'file_size must be a positive integer'
+                    }
+                };
+            }
+            normalizedFileSize = file_size;
         }
 
         if (typeof content_type !== 'string') {
@@ -114,7 +171,8 @@ export async function createAssetUploadUrl(body: AssetUploadUrlBody): Promise<As
                 tags: Array.isArray(tags) && tags.every((t) => typeof t === 'string')
                     ? (tags as string[])
                     : undefined,
-                lifecycle_days: boundedLifecycleDays
+                lifecycle_days: boundedLifecycleDays,
+                ...(normalizedFileSize !== undefined ? { file_size: normalizedFileSize } : {})
             }
         );
 

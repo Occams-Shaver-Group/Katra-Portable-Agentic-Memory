@@ -106,7 +106,11 @@ export const create_admin_routes = (): Hono => {
       '/admin/personality/profiles', '/api/v1/admin/personality/profiles',
       '/admin/identity', '/api/v1/admin/identity',
     ];
-    if (readOnlyPaths.includes(c.req.path)) {
+    // Read methods only: a mutating request on an allowlisted path (e.g.
+    // PUT /admin/identity) must still present the admin key. Without the
+    // method check the path-only exemption would be a write hole.
+    const isReadMethod = c.req.method === 'GET' || c.req.method === 'HEAD';
+    if (isReadMethod && readOnlyPaths.includes(c.req.path)) {
       return next();
     }
 

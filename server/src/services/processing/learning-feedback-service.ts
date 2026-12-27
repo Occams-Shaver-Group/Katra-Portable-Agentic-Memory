@@ -8,6 +8,7 @@
 
 import { get_database } from '../../database/connection.js';
 import { get_redis_client } from '../../database/redis-connection.js';
+import { getCaller, SAFE_DEFAULT_CALLER } from '../../kernel/auth/caller-identity.js';
 import { working_memory_service } from '../memory/working-memory-service.js';
 // import { memory_synthesis_engine } from './memory_synthesis_service.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -269,9 +270,28 @@ export class LearningFeedbackService {
     /**
      * Perform automatic memory consolidation based on learning patterns
      * @param user_id User identifier
+     * @param requesting_user_id Optional authenticated principal — must match user_id
      * @returns Consolidation results
      */
-    async consolidate_memories_from_patterns(user_id: string): Promise<ConsolidationResult> {
+    async consolidate_memories_from_patterns(
+        user_id: string,
+        requesting_user_id?: string
+    ): Promise<ConsolidationResult> {
+        // Identity invariant: consolidation writes semantic facts and mutates
+        // relationships for `user_id`, so it may only run for the requesting
+        // identity (or from a caller-less internal/background context).
+        if (requesting_user_id !== undefined && requesting_user_id !== user_id) {
+            throw new AuthorizationError();
+        }
+        const caller = getCaller();
+        const hasAmbientCaller = caller !== SAFE_DEFAULT_CALLER;
+        if (typeof user_id !== 'string' || user_id.trim().length === 0) {
+            throw new AuthorizationError();
+        }
+        if (hasAmbientCaller && !caller.trusted && caller.user_id !== user_id) {
+            throw new AuthorizationError();
+        }
+
         const start_time = performance.now();
         console.log(`🔄 Starting memory consolidation for user: ${user_id}`);
 

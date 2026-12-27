@@ -7,9 +7,14 @@
  * them with unified documents — unified rows always win on a key collision, so
  * a migrated copy is never duplicated.
  *
- * Pure module: the database handle is passed in — no connection import.
+ * The database handle is passed in; callers pass their `scopeFilter`
+ * (buildScopeFilter). When a relationship read omits it, the filter is
+ * derived from the current AsyncLocalStorage caller so legacy edges can
+ * never be returned across tenant/user scope.
  */
 import type { Db } from 'mongodb';
+import { resolveUserId } from '../../kernel/auth/caller-identity.js';
+import { buildScopeFilter } from './memory-scope-service.js';
 import {
   memoryEdgeToKnowledgeRelationship,
   memoryNodeToKnowledgeNode,
@@ -88,13 +93,27 @@ export async function readLegacyKnowledgeNodes(
 
 export async function readLegacyKnowledgeRelationships(
   db: Db,
-  opts: { nodeIds: string[]; limit: number; now?: Date },
+  opts: {
+    scopeFilter?: Record<string, unknown>;
+    nodeIds: string[];
+    limit: number;
+    now?: Date;
+  },
 ): Promise<Array<Record<string, any>>> {
   if (opts.nodeIds.length === 0) return [];
+  const scopeFilter =
+    opts.scopeFilter ?? (await buildScopeFilter(resolveUserId()));
   const now = opts.now ?? new Date();
+  const edgeFilter = {
+    $or: [{ source: { $in: opts.nodeIds } }, { target: { $in: opts.nodeIds } }],
+  };
+  const filter =
+    Object.keys(scopeFilter).length > 0
+      ? { $and: [scopeFilter, edgeFilter] }
+      : edgeFilter;
   const docs = await db
     .collection('memory_edges')
-    .find({ $or: [{ source: { $in: opts.nodeIds } }, { target: { $in: opts.nodeIds } }] })
+    .find(filter)
     .limit(opts.limit)
     .toArray();
   return docs.map((doc) => memoryEdgeToKnowledgeRelationship(doc, now));

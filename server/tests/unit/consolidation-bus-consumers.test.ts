@@ -500,7 +500,7 @@ describe('SleepConsolidationService', () => {
     stubDaily(service);
 
     const publishSpy = vi.spyOn(bus, 'publish');
-    const result = await service.consolidate('daily', 'user-1');
+    const result = await service.consolidate('daily', 'user-1', { user_id: 'user-1', trusted: false });
 
     expect(result.success).toBe(true);
     expect(h.consolidate).toHaveBeenCalledTimes(1);
@@ -538,7 +538,7 @@ describe('SleepConsolidationService', () => {
     vi.spyOn(service, 'persistLastRun').mockResolvedValue(undefined);
     const publishSpy = vi.spyOn(bus, 'publish');
 
-    const result = await service.consolidate('daily', 'user-1');
+    const result = await service.consolidate('daily', 'user-1', { user_id: 'user-1', trusted: false });
 
     expect(result.success).toBe(true);
     expect(result.narrative_preview).toBe('No activity this period.');
@@ -598,7 +598,7 @@ describe('SleepConsolidationService', () => {
     vi.spyOn(service, 'persistLastRun').mockResolvedValue(undefined);
 
     const publishSpy = vi.spyOn(bus, 'publish');
-    const result = await service.consolidate('weekly', 'user-1');
+    const result = await service.consolidate('weekly', 'user-1', { user_id: 'user-1', trusted: false });
 
     expect(result.success).toBe(true);
     expect(h.consolidate).toHaveBeenCalledTimes(1);
@@ -635,7 +635,7 @@ describe('SleepConsolidationService', () => {
     };
     const batchedSpy = vi.spyOn(service, 'runBatchedConsolidation').mockResolvedValue(batchedResult);
 
-    const result = await service.consolidate('monthly', 'user-1');
+    const result = await service.consolidate('monthly', 'user-1', { user_id: 'user-1', trusted: false });
 
     expect(result).toBe(batchedResult);
     expect(batchedSpy).toHaveBeenCalledTimes(1);

@@ -706,20 +706,154 @@ async function runRequest(db: Db, pass: FirstPassRecord, request: FirstPassReque
   };
 }
 
+/** The immutable plan-defining fields of a first pass (excludes run results). */
+function passDefinitionFingerprint(plan: FirstPassRecord): string {
+  return stableStringify({
+    schema_version: plan.schema_version,
+    portfolio_id: plan.portfolio_id,
+    kind: plan.kind,
+    pass_id: plan.pass_id,
+    user_id: plan.user_id,
+    mission_id: plan.mission_id,
+    team: plan.team,
+    requests: plan.requests,
+    privacy: plan.privacy,
+    created_at: plan.created_at,
+  });
+}
+
+/**
+ * A caller-supplied pass is a CLAIM, never the source of truth. It must pass
+ * portfolio integrity, match the persisted pass row on record byte-for-byte in
+ * its plan-defining fields, and stay pinned to the caller's mission/identity.
+ * Anything fabricated or tampered with is refused before the engine runs.
+ */
+async function resolveVerifiedPass(db: Db, args: RunFirstPassArgs): Promise<FirstPassRecord> {
+  if (!args.pass) return (await planFirstPass(db, args)).pass;
+  const untrusted = Boolean(args.caller && !args.caller.trusted);
+  const refuse = (message: string, code: string): never => {
+    throw new FirstPassError(message, untrusted ? 'forbidden' : code);
+  };
+  const supplied = args.pass;
+  if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) {
+    refuse('caller-supplied first pass is not a valid record', 'invalid_args');
+  }
+  const integrity = verifyPortfolio(supplied as unknown as Record<string, unknown>);
+  if (!integrity.ok) {
+    refuse(`caller-supplied first pass refused: ${integrity.reason}`, integrity.code ?? 'invalid_args');
+  }
+  if (supplied.kind !== 'first_pass') {
+    refuse('caller-supplied record is not a first pass', 'invalid_args');
+  }
+  if (!nonEmpty(supplied.pass_id) || nonEmpty(supplied.pass_id) !== nonEmpty(supplied.portfolio_id)) {
+    refuse('caller-supplied first pass has an invalid pass_id/portfolio_id', 'invalid_args');
+  }
+  const suppliedUserId = nonEmpty(supplied.user_id);
+  const suppliedMissionId = nonEmpty(supplied.mission_id);
+  if (!suppliedUserId || !suppliedMissionId) {
+    refuse('caller-supplied first pass is missing user_id or mission_id', 'invalid_args');
+  }
+  if (nonEmpty(args.userId) && nonEmpty(args.userId) !== suppliedUserId) {
+    refuse(`caller-supplied first pass belongs to '${suppliedUserId}', not '${nonEmpty(args.userId)}'`, 'forbidden');
+  }
+  if (nonEmpty(args.missionId) && nonEmpty(args.missionId) !== suppliedMissionId) {
+    refuse(`caller-supplied first pass belongs to mission '${suppliedMissionId}', not '${nonEmpty(args.missionId)}'`, 'forbidden');
+  }
+
+  let storedRow: Record<string, unknown> | null;
+  try {
+    storedRow = await getPortfolio(db, supplied.portfolio_id, args.caller);
+  } catch (error) {
+    if (error instanceof CognitiveAllocationError) {
+      refuse(error.message, error.code === 'forbidden' ? 'forbidden' : error.code);
+    }
+    throw error;
+  }
+  if (!storedRow) {
+    refuse(`caller-supplied first pass is not on record: ${supplied.pass_id}`, 'forbidden');
+  }
+  const storedIntegrity = verifyPortfolio(storedRow);
+  if (!storedIntegrity.ok) {
+    refuse(`stored first pass refused: ${storedIntegrity.reason}`, storedIntegrity.code ?? 'invalid_args');
+  }
+  const stored = storedRow as unknown as FirstPassRecord;
+  if (stored.kind !== 'first_pass' || stored.pass_id !== supplied.pass_id) {
+    refuse(`stored first pass does not match supplied record: ${supplied.pass_id}`, 'forbidden');
+  }
+  if (passDefinitionFingerprint(stored) !== passDefinitionFingerprint(supplied)) {
+    refuse('caller-supplied first pass does not match the stored plan', 'forbidden');
+  }
+  return stored;
+}
+
+/** Re-check each request against the stored team and (for untrusted callers) the mission's identity scope. */
+async function assertRunPlanAuthorized(
+  db: Db,
+  plan: FirstPassRecord,
+  mission: { owner_id?: unknown },
+  userId: string,
+  caller: CallerIdentity | undefined,
+): Promise<void> {
+  if (!Array.isArray(plan.team) || !Array.isArray(plan.requests)) {
+    throw new FirstPassError('first pass is missing its team or requests', 'invalid_args');
+  }
+  const team = new Map(plan.team.map((member) => [member.identity, member]));
+  const owner = typeof mission.owner_id === 'string' ? mission.owner_id : '';
+  for (const request of plan.requests) {
+    if (!request || typeof request !== 'object' || !request.agent) {
+      throw new FirstPassError('first pass contains a malformed request', 'invalid_args');
+    }
+    if (request.pass_id !== plan.pass_id || request.mission_digest?.mission_id !== plan.mission_id) {
+      throw new FirstPassError('first pass request does not belong to this pass/mission', 'invalid_args');
+    }
+    const member = team.get(request.agent.identity);
+    if (
+      !member ||
+      member.mode !== request.agent.mode ||
+      (member.envelope_id ?? null) !== (request.agent.envelope_id ?? null)
+    ) {
+      throw new FirstPassError(
+        `first pass request for '${request.agent.identity ?? '(unknown)'}' is not in the pass team`,
+        'forbidden',
+      );
+    }
+    if (request.status !== 'ready' || caller?.trusted) continue;
+    const identity = request.agent.identity;
+    const inScope =
+      identity === userId ||
+      (Boolean(owner) && identity === owner) ||
+      (Boolean(owner) && (await hasEnvelopeGrant(db, owner, plan.mission_id, identity)));
+    if (!inScope) {
+      throw new FirstPassError(
+        `Caller '${caller?.user_id ?? userId}' may not run a first pass as '${identity}'`,
+        'forbidden',
+      );
+    }
+  }
+}
+
 /**
  * Execute every READY request in isolation: one engine run per agent, each one
  * reading only that agent's own trace and archive and writing only that agent's
  * own seeds, lineages, cells and run ledger. Results are recorded on the pass.
  */
 export async function runFirstPass(db: Db, args: RunFirstPassArgs): Promise<RunFirstPassResult> {
-  const plan = args.pass ?? (await planFirstPass(db, args)).pass;
-  const userId = nonEmpty(args.userId) ?? plan.user_id;
+  const plan = await resolveVerifiedPass(db, args);
+  const userId = nonEmpty(plan.user_id) ?? nonEmpty(args.userId) ?? '';
+  if (!userId) throw new FirstPassError('userId is required', 'invalid_args');
+  if (nonEmpty(args.userId) && nonEmpty(args.userId) !== userId) {
+    throw new FirstPassError(`Caller '${nonEmpty(args.userId)}' may not run the stored pass of '${userId}'`, 'forbidden');
+  }
+  if (nonEmpty(args.missionId) && nonEmpty(args.missionId) !== plan.mission_id) {
+    throw new FirstPassError(`First pass ${plan.pass_id} belongs to mission ${plan.mission_id}`, 'forbidden');
+  }
   if (args.caller && !args.caller.trusted && args.caller.user_id !== userId) {
     throw new FirstPassError(`Caller '${args.caller.user_id}' may not run a first pass for '${userId}'`, 'forbidden');
   }
   const mission = await new MissionStateService(db).getMissionState(plan.mission_id);
   if (!mission) throw new FirstPassError(`mission state not found: ${plan.mission_id}`, 'mission_not_found');
   assertMissionScope(mission, userId, args.caller, 'run a first pass');
+  await assertRunPlanAuthorized(db, plan, mission, userId, args.caller);
 
   const results: FirstPassAgentResult[] = [];
   for (const request of plan.requests) {

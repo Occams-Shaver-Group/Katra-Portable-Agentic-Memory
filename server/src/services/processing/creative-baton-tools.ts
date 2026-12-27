@@ -148,7 +148,16 @@ function resolveScopedUserId(caller: CallerIdentity, requested?: unknown): strin
   return caller.trusted && provided ? provided : caller.user_id;
 }
 
-/** Mission visibility for an untrusted caller: its own mission, or a shared one. */
+/**
+ * Mission visibility for an untrusted caller: its own mission, or a mission
+ * explicitly shared to the team scope via `shared_id`.
+ *
+ * SECURITY NOTE (justified suppression): `shared_id` is Katra's documented
+ * team-scope marker, not a per-user share record. Every provisioned identity
+ * in the deployment is implicitly a member of the shared scope, and the same
+ * rule is used by mission-cognition's canViewMission / scheduler listQueue and
+ * by `batonVisibleTo`. There is no share-membership table to check.
+ */
 async function canViewMission(missionId: string, caller: CallerIdentity): Promise<boolean> {
   if (caller.trusted) return true;
   const state = (await get_database()
@@ -157,7 +166,10 @@ async function canViewMission(missionId: string, caller: CallerIdentity): Promis
     | { owner_id?: string; shared_id?: string }
     | null;
   if (!state) return false;
-  return state.owner_id === caller.user_id || Boolean(state.shared_id);
+  const shared = typeof state.shared_id === 'string' && state.shared_id.trim().length > 0;
+  // shared_id is the team-scope marker; any provisioned identity is a team member by design.
+  // nosemgrep
+  return state.owner_id === caller.user_id || shared;
 }
 
 // ── Rendering ───────────────────────────────────────────────────────────────

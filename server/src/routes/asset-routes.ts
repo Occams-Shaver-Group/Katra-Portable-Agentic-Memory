@@ -13,9 +13,13 @@ import { insert_asset_upload_event } from '../kernel/storage/asset-memory-servic
 import { v4 as uuidv4 } from 'uuid';
 import { generateContentHash } from '../kernel/util/content-hash-utils.js';
 import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
-import { createAssetUploadUrl } from '../services/orchestration/asset-routes-service.js';
+import { ALLOWED_ASSET_UPLOAD_CONTENT_TYPES, createAssetUploadUrl } from '../services/orchestration/asset-routes-service.js';
+import { getCaller } from '../kernel/auth/caller-identity.js';
+import { DEFAULT_USER_ID } from '../kernel/config/defaults.js';
 
 const DEFAULT_UPLOAD_ROOT = '/workspace/uploads';
+const MAX_DIRECT_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB decoded
+const MAX_DIRECT_UPLOAD_BASE64_CHARS = Math.ceil((MAX_DIRECT_UPLOAD_BYTES * 4) / 3) + 4;
 
 function getUploadRoot(): string {
     const configured = process.env.KATRA_WORKSPACE_UPLOAD_DIR || process.env.KATRA_UPLOAD_DIR;
@@ -409,19 +413,66 @@ export function create_assets_routes(): Hono {
      */
     router.post('/upload-direct', async (c) => {
         try {
-            const body = await c.req.json();
-            const { filename, content_type, data, user_id, session_id } = body;
+            // Reject oversized bodies before buffering/parsing the JSON payload.
+            const maxBodyBytes = MAX_DIRECT_UPLOAD_BASE64_CHARS + 4096;
+            const declaredLength = Number(c.req.header('content-length'));
+            if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+                return c.json({
+                    success: false,
+                    error: 'File exceeds maximum allowed size of 10MB'
+                }, 413);
+            }
 
-            if (!filename || !data) {
+            const body = await c.req.json();
+            if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid request body'
+                }, 400);
+            }
+            const { filename, content_type, data, session_id } = body as Record<string, unknown>;
+
+            if (typeof filename !== 'string' || filename.trim().length === 0 || typeof data !== 'string' || !data) {
                 return c.json({
                     success: false,
                     error: 'filename and data (base64) are required'
                 }, 400);
             }
+            if (content_type !== undefined && content_type !== null && typeof content_type !== 'string') {
+                return c.json({
+                    success: false,
+                    error: 'Unsupported content_type'
+                }, 400);
+            }
+            const mimeType = typeof content_type === 'string' ? content_type.trim().toLowerCase() : '';
+            if (!ALLOWED_ASSET_UPLOAD_CONTENT_TYPES.includes(mimeType)) {
+                return c.json({
+                    success: false,
+                    error: 'Unsupported content_type'
+                }, 400);
+            }
+            if (data.length > MAX_DIRECT_UPLOAD_BASE64_CHARS) {
+                return c.json({
+                    success: false,
+                    error: 'File exceeds maximum allowed size of 10MB'
+                }, 413);
+            }
 
-            // Decode base64 to Buffer
+            // Decode base64 to Buffer and enforce the decoded size bound.
             const fileBuffer = Buffer.from(data, 'base64');
-            const mimeType = content_type || 'application/octet-stream';
+            if (fileBuffer.length > MAX_DIRECT_UPLOAD_BYTES) {
+                return c.json({
+                    success: false,
+                    error: 'File exceeds maximum allowed size of 10MB'
+                }, 413);
+            }
+
+            // Bind the owner to the authenticated caller — never body.user_id.
+            const caller = getCaller();
+            const ownerUserId = caller?.user_id || DEFAULT_USER_ID;
+            const uploadSessionId = typeof session_id === 'string' && session_id.trim().length > 0
+                ? session_id.trim()
+                : undefined;
 
             // Upload to MinIO via existing upload_asset method
             const result = await s3_asset_service.upload_asset(
@@ -429,15 +480,15 @@ export function create_assets_routes(): Hono {
                 filename,
                 {
                     content_type: mimeType,
-                    user_id,
-                    session_id,
+                    user_id: ownerUserId,
+                    session_id: uploadSessionId,
                 }
             );
 
             // Store file_upload episodic event for memory recall
             try {
-                const userId = user_id || 'demo-user';
-                const sessId = session_id || `upload-${Date.now()}`;
+                const userId = ownerUserId;
+                const sessId = uploadSessionId || `upload-${Date.now()}`;
                 const contentHash = generateContentHash({
                     event_type: 'file_upload',
                     content: { message: `Uploaded file: ${filename} (${(fileBuffer.length / 1024).toFixed(1)} KB, ${mimeType})` },

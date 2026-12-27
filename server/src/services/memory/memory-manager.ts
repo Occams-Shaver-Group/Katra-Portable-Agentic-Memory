@@ -7,6 +7,8 @@ import { get_database } from '../../database/connection.js';
 import { ObjectId } from 'mongodb';
 import { generateContentHash, generateIdempotencyKey, stableContentHash } from '../infrastructure/content-hash-utils.js';
 import { MemoryDecayService } from './memory-decay-service.js';
+import { buildScopeFilter } from './memory-scope-service.js';
+import { resolveUserId } from '../../kernel/auth/caller-identity.js';
 import { propositionKeyOf, propositionOf } from './proposition-key.js';
 import {
   episodicPropositionFilter,
@@ -39,6 +41,63 @@ export const UNPROCESSED_EVENTS_FILTER = {
   user_id: { $exists: true, $ne: null },
   session_id: { $exists: true, $ne: null },
 } as const;
+
+/**
+ * Internal episodic-event metadata fields owned by the processing pipeline.
+ * Caller-supplied metadata must never be able to forge processing state,
+ * provenance/lineage markers, or retrieval/decay telemetry.
+ */
+const INTERNAL_EVENT_METADATA_KEYS = new Set([
+  'processed',
+  'processed_at',
+  'processing_metadata',
+  'processing_failed',
+  'processing_error',
+  'processing_failed_at',
+  'processing_attempts',
+  'terminal_failure',
+  'terminal_failure_at',
+  'auto_journaled',
+  'derived_facts',
+  'has_derived_content',
+  'last_processed',
+  'duplicate_prevention_applied',
+  'created_at',
+  'updated_at',
+  'cascade_depth',
+  'processing_version',
+  'retrieval_strength',
+  'decay_exponent',
+  'last_accessed_at',
+  'access_count',
+  'emotional_tags',
+  'affect',
+]);
+
+function sanitizeCallerEventMetadata(meta: unknown): Record<string, unknown> {
+  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return {};
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(meta as Record<string, unknown>)) {
+    if (INTERNAL_EVENT_METADATA_KEYS.has(key)) continue;
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+    safe[key] = value;
+  }
+  return safe;
+}
+
+const SERVER_MANAGED_EVENT_KEYS = [
+  'id',
+  'timestamp',
+  'content_hash',
+  'idempotency_key',
+  'proposition_key',
+  'occurrences',
+  'first_seen_at',
+  'last_seen_at',
+  'variants',
+  '_id',
+] as const;
 
 export class MemoryManager {
   private static instance: MemoryManager;
@@ -205,8 +264,15 @@ export class MemoryManager {
       }
     }
 
+    const safeFields: Record<string, unknown> = {
+      ...(incoming as Record<string, unknown>),
+    };
+    for (const key of SERVER_MANAGED_EVENT_KEYS) delete safeFields[key];
+    const metadata = sanitizeCallerEventMetadata((incoming as any).metadata);
+    delete safeFields.metadata;
+
     const episodicEvent = {
-      ...incoming,
+      ...safeFields,
       id: this.generateId(),
       timestamp,
       content_hash: contentHash,
@@ -221,10 +287,10 @@ export class MemoryManager {
           }
         : {}),
       metadata: {
-        ...((incoming as any).metadata || {}),
+        ...metadata,
         processed: false,
       },
-    } as EpisodicEvent;
+    } as unknown as EpisodicEvent;
 
     try {
       const result = await db.collection('episodic_events').insertOne(episodicEvent);
@@ -554,7 +620,7 @@ export class MemoryManager {
    * DATA LINEAGE QUERY: Trace semantic fact back to source conversation
    * Answers: "Where did this knowledge come from?"
    */
-  async get_fact_lineage(fact_id: string): Promise<{
+  async get_fact_lineage(fact_id: string, user_id?: string): Promise<{
     fact: any;
     source_event: any;
     conversation_context: any[];
@@ -567,10 +633,12 @@ export class MemoryManager {
     try {
       const db = get_database();
       const { ObjectId } = await import('mongodb');
+      const scopeFilter = await buildScopeFilter(resolveUserId(user_id));
       
       // Get the semantic fact
       const fact = await db.collection('semantic_facts').findOne({ 
-        _id: new ObjectId(fact_id) 
+        _id: new ObjectId(fact_id),
+        ...scopeFilter,
       });
       
       if (!fact || !fact.metadata?.extraction_context?.source_event_id) {
@@ -581,7 +649,8 @@ export class MemoryManager {
       
       // Get the source episodic event
       const source_event = await db.collection('episodic_events').findOne({
-        id: source_event_id
+        id: source_event_id,
+        ...scopeFilter,
       });
       
       if (!source_event) {
@@ -595,6 +664,7 @@ export class MemoryManager {
       const conversation_context = await db.collection('episodic_events')
         .find({
           session_id: session_id,
+          ...scopeFilter,
           timestamp: { 
             $gte: new Date(source_timestamp.getTime() - 300000), // 5 min before
             $lte: new Date(source_timestamp.getTime() + 300000)  // 5 min after
@@ -605,11 +675,13 @@ export class MemoryManager {
       
       // Get session statistics
       const total_session_events = await db.collection('episodic_events').countDocuments({
-        session_id: session_id
+        session_id: session_id,
+        ...scopeFilter,
       });
       
       const events_before = await db.collection('episodic_events').countDocuments({
         session_id: session_id,
+        ...scopeFilter,
         timestamp: { $lt: source_timestamp }
       });
       
@@ -634,7 +706,7 @@ export class MemoryManager {
    * DATA LINEAGE QUERY: Get all semantic facts derived from a specific conversation
    * Answers: "What knowledge was extracted from this conversation?"
    */
-  async get_event_derived_facts(event_id: string): Promise<{
+  async get_event_derived_facts(event_id: string, user_id?: string): Promise<{
     event: any;
     derived_facts: any[];
     processing_stats: {
@@ -645,9 +717,13 @@ export class MemoryManager {
   } | null> {
     try {
       const db = get_database();
+      const scopeFilter = await buildScopeFilter(resolveUserId(user_id));
       
       // Get event with derived fact IDs
-      const event = await db.collection('episodic_events').findOne({ id: event_id });
+      const event = await db.collection('episodic_events').findOne({
+        id: event_id,
+        ...scopeFilter,
+      });
       if (!event) {
         return null;
       }
@@ -668,7 +744,7 @@ export class MemoryManager {
           .filter((id: ObjectId | null): id is ObjectId => id !== null);
         
         derived_facts = await db.collection('semantic_facts')
-          .find({ _id: { $in: fact_object_ids } })
+          .find({ _id: { $in: fact_object_ids }, ...scopeFilter })
           .toArray();
       }
       
@@ -692,7 +768,7 @@ export class MemoryManager {
    * DATA LINEAGE QUERY: Get conversation provenance for multiple facts
    * Answers: "Which conversations contributed to this knowledge set?"
    */
-  async get_facts_conversation_provenance(fact_ids: string[]): Promise<{
+  async get_facts_conversation_provenance(fact_ids: string[], user_id?: string): Promise<{
     sessions: Map<string, {
       session_id: string;
       fact_count: number;
@@ -706,6 +782,7 @@ export class MemoryManager {
     try {
       const db = get_database();
       const { ObjectId } = await import('mongodb');
+      const scopeFilter = await buildScopeFilter(resolveUserId(user_id));
       
       // Get all facts
       const fact_object_ids = fact_ids
@@ -719,7 +796,7 @@ export class MemoryManager {
         .filter((id: ObjectId | null): id is ObjectId => id !== null);
       
       const facts = await db.collection('semantic_facts')
-        .find({ _id: { $in: fact_object_ids } })
+        .find({ _id: { $in: fact_object_ids }, ...scopeFilter })
         .toArray();
       
       // Group facts by source event and session
@@ -731,7 +808,8 @@ export class MemoryManager {
         
         // Get source event to find session
         const source_event = await db.collection('episodic_events').findOne({
-          id: source_event_id
+          id: source_event_id,
+          ...scopeFilter,
         });
         
         if (!source_event) continue;

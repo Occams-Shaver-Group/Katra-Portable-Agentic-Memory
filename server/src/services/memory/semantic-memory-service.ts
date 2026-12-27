@@ -91,7 +91,7 @@ export class SemanticMemoryService {
 
     // 3. Upsert Edge with Memory Reinforcement (Increment Strength / Weight)
     const rel = triplet.relationship.toUpperCase().replace(/\s+/g, '_');
-    const edgeIdentity = { from_id: sourceId, to_id: targetId, relationship_type: rel };
+    const edgeIdentity = { user_id: userId, from_id: sourceId, to_id: targetId, relationship_type: rel };
     const existing = await this.db.collection('knowledge_relationships').findOne(edgeIdentity);
     const priorStrength = Number(existing?.strength ?? existing?.properties?.weight ?? 0);
     const priorWeight = Number(existing?.properties?.weight ?? existing?.strength ?? 0);
@@ -152,7 +152,7 @@ export class SemanticMemoryService {
     nodeType: string,
     now: Date
   ): Promise<void> {
-    const existing = await this.db.collection('knowledge_nodes').findOne({ id: nodeId });
+    const existing = await this.db.collection('knowledge_nodes').findOne({ id: nodeId, user_id: userId });
     const fields = {
       id: nodeId,
       user_id: userId,
@@ -165,7 +165,7 @@ export class SemanticMemoryService {
 
     if (existing) {
       await this.db.collection('knowledge_nodes').updateOne(
-        { id: nodeId },
+        { id: nodeId, user_id: userId },
         { $set: { ...fields, created_at: existing.created_at ?? now } }
       );
       return;
@@ -226,10 +226,16 @@ Start with { and end with }. Nothing before or after.`;
     }
   }
 
-  /** Normalize a label into a tenant-scoped deduplicated node ID */
+  /**
+   * Normalize a label into a tenant-scoped deduplicated node ID.
+   * Underscores in the user id are doubled so the single `_` delimiter can
+   * never be forged by a user id such as `katra_1` colliding with user
+   * `katra` + label `1_foo`.
+   */
   private normalizeNodeId(userId: string, label: string): string {
     const normalizedLabel = label.toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-    return `node_${userId}_${normalizedLabel}`;
+    const encodedUser = String(userId).replace(/_/g, '__');
+    return `node_${encodedUser}_${normalizedLabel}`;
   }
 
   /**

@@ -91,11 +91,11 @@ describe('REST ingestion — write scope (F2)', () => {
     expect(state.inserts[0].doc.user_id).toBe('agent-a');
   });
 
-  it('an explicit shared_id is honored', async () => {
+  it('an untrusted caller-supplied shared_id is ignored in favor of the default scope', async () => {
     const res = await postEvent(AGENT_A_KEY, validEvent({ shared_id: 'team-x' }));
     expect(res.status).toBe(201);
     expect(state.inserts).toHaveLength(1);
-    expect(state.inserts[0].doc.shared_id).toBe('team-x');
+    expect(state.inserts[0].doc.shared_id).toBe('my-team');
   });
 
   it('untrusted callers are attributed to their own user_id even with default sharing', async () => {

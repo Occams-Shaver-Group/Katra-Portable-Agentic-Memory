@@ -8,13 +8,15 @@
  * IMPORTANT — what this classifier IS and IS NOT:
  *
  *   It IS a heuristic that maps a free-text subject onto one of three treatment classes.
- *   It IS NOT a security boundary. It matches substrings, so it can be talked around by
- *   phrasing. Never treat `inferAuthority()` as the last gate before an externally visible
- *   effect — use it to *suggest* a class, and require explicit declaration for anything
- *   consequential. `authority.ts` enforces that ordering.
+ *   It IS NOT a security boundary. Matching is deliberately conservative: patterns must
+ *   appear as whole tokens (not substrings of a hyphenated/slug token), and generic
+ *   tokens such as "katra"/"reflection"/"embedding"/"salience" never promote a subject
+ *   to autonomous on their own. Never treat `inferAuthority()` as the last gate before an
+ *   externally visible effect — use it to *suggest* a class, and require explicit
+ *   declaration for anything consequential. `authority.ts` enforces that ordering.
  *
  * Order matters: first match wins, so the self-evolution scope is checked before the
- * user-project scope (the word "katra" appears in both kinds of subject).
+ * user-project scope.
  */
 
 import type { Autonomy, ScopeRule } from './types.js';
@@ -39,6 +41,7 @@ export const SCOPE_MATRIX: readonly ScopeRule[] = [
       'memory-manager',
       'background-processor',
       'sleep consolidation',
+      'memory consolidation',
       'adaptive-heartbeat',
       'agent-executor',
       'salience',
@@ -102,14 +105,48 @@ export const UNKNOWN_SCOPE: ScopeRule = {
 };
 
 /**
- * Classify a subject against the scope table by substring match.
+ * Tokens too generic to prove a subject belongs to Katra's own substrate.
+ * A subject that merely *mentions* one of these (e.g. "reflection on my
+ * thesis", "katra-website-redesign") must stay gated by default.
+ */
+const AMBIGUOUS_AUTONOMOUS_PATTERNS = new Set([
+  'katra',
+  'reflection',
+  'embedding',
+  'salience',
+]);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Whole-token match: a pattern may not be merely a substring of a larger
+ * alphanumeric/underscore/hyphen token ("katra" must not match
+ * "katra-website-redesign" or "katrate").
+ */
+function patternMatches(text: string, pattern: string): boolean {
+  const normalized = pattern.toLowerCase();
+  const escaped = escapeRegex(normalized);
+  const left = /^[a-z0-9]/.test(normalized) ? '(?<![a-z0-9_-])' : '';
+  const right = /[a-z0-9]$/.test(normalized) ? '(?![a-z0-9_-])' : '';
+  return new RegExp(`${left}${escaped}${right}`).test(text);
+}
+
+/**
+ * Classify a subject against the scope table by whole-token match.
  * Returns the matched rule, or UNKNOWN_SCOPE. First match wins.
+ * Generic autonomous tokens are ignored so deny-by-default stays intact.
  */
 export function matchScope(subject: string, thread = ''): ScopeRule {
   const combined = `${subject} ${thread}`.toLowerCase();
   for (const rule of SCOPE_MATRIX) {
     for (const pattern of rule.patterns) {
-      if (combined.includes(pattern)) return rule;
+      if (!patternMatches(combined, pattern)) continue;
+      if (rule.autonomy === 'autonomous' && AMBIGUOUS_AUTONOMOUS_PATTERNS.has(pattern)) {
+        continue;
+      }
+      return rule;
     }
   }
   return UNKNOWN_SCOPE;

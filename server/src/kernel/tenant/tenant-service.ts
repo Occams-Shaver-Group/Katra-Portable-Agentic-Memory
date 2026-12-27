@@ -84,6 +84,15 @@ function databaseNameForTenant(tenantId: string): string {
   return `katra_${tenantId}`;
 }
 
+const TENANT_PLANS = ['free', 'pro', 'enterprise'] as const;
+type TenantPlan = typeof TENANT_PLANS[number];
+
+const SETTINGS_KEYS = ['max_collections', 'max_storage_mb', 'max_users'] as const;
+
+function isTenantPlan(plan: unknown): plan is TenantPlan {
+  return typeof plan === 'string' && (TENANT_PLANS as readonly string[]).includes(plan);
+}
+
 function defaultSettingsForPlan(plan: string): Tenant['settings'] {
   switch (plan) {
     case 'free': return { max_collections: 10, max_storage_mb: 100, max_users: 1 };
@@ -91,6 +100,42 @@ function defaultSettingsForPlan(plan: string): Tenant['settings'] {
     case 'enterprise': return { max_collections: 500, max_storage_mb: 10240, max_users: 100 };
     default: return { max_collections: 10, max_storage_mb: 100, max_users: 1 };
   }
+}
+
+/**
+ * Whitelist and bound tenant settings against the plan's ceilings. Unknown
+ * keys are dropped, and supplied quotas may only lower the plan defaults —
+ * never raise them.
+ */
+function sanitizeTenantSettings(
+  plan: TenantPlan,
+  raw: unknown,
+  base?: Partial<Tenant['settings']>,
+): Tenant['settings'] {
+  const ceilings = defaultSettingsForPlan(plan);
+  const settings: Tenant['settings'] = { ...ceilings };
+  if (base && typeof base === 'object') {
+    for (const key of SETTINGS_KEYS) {
+      const value = (base as Record<string, unknown>)[key];
+      if (typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value) && value >= 1) {
+        settings[key] = Math.min(value, ceilings[key]);
+      }
+    }
+  }
+  if (raw === undefined || raw === null) return settings;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid tenant settings: expected an object');
+  }
+  const record = raw as Record<string, unknown>;
+  for (const key of SETTINGS_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const value = record[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
+      throw new Error(`Invalid tenant setting '${key}': expected a positive integer`);
+    }
+    settings[key] = Math.min(value, ceilings[key]);
+  }
+  return settings;
 }
 
 /**
@@ -104,7 +149,7 @@ export async function createTenant(params: {
   const db = getSystemDb();
   const tenant_id = generateTenantId();
   const api_key = generateApiKey();
-  const plan = params.plan || 'free';
+  const plan: TenantPlan = params.plan === undefined ? 'free' : validateTenantPlan(params.plan);
 
   const tenant: Tenant = {
     tenant_id,
@@ -188,20 +233,37 @@ export async function listTenants(opts: {
  */
 export async function updateTenant(tenantId: string, updates: Partial<Pick<Tenant, 'name' | 'plan' | 'active' | 'settings'>>): Promise<Tenant | null> {
   const db = getSystemDb();
+  const existing = await getTenant(tenantId);
+  if (!existing) return null;
+
   const setUpdates: Record<string, unknown> = { updated_at: new Date() };
   if (updates.name !== undefined) setUpdates.name = updates.name;
-  if (updates.plan !== undefined) {
-    setUpdates.plan = updates.plan;
-    setUpdates.settings = defaultSettingsForPlan(updates.plan);
+  const planChanged = updates.plan !== undefined;
+  const nextPlan: TenantPlan = planChanged
+    ? validateTenantPlan(updates.plan)
+    : (isTenantPlan(existing.plan) ? existing.plan : 'free');
+  if (planChanged) {
+    setUpdates.plan = nextPlan;
+    setUpdates.settings = defaultSettingsForPlan(nextPlan);
   }
   if (updates.active !== undefined) setUpdates.active = updates.active;
-  if (updates.settings !== undefined) setUpdates.settings = { ...updates.settings };
+  if (updates.settings !== undefined || planChanged) {
+    const base = planChanged ? defaultSettingsForPlan(nextPlan) : existing.settings;
+    setUpdates.settings = sanitizeTenantSettings(nextPlan, updates.settings, base);
+  }
 
   await db.collection('tenants').updateOne(
     { tenant_id: tenantId },
     { $set: setUpdates }
   );
   return getTenant(tenantId);
+}
+
+function validateTenantPlan(plan: unknown): TenantPlan {
+  if (!isTenantPlan(plan)) {
+    throw new Error(`Invalid tenant plan: expected one of ${TENANT_PLANS.join(', ')}`);
+  }
+  return plan;
 }
 
 /**

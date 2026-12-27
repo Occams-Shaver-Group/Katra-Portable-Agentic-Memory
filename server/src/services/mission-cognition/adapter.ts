@@ -95,11 +95,21 @@ function isDuplicateKeyError(err: unknown): boolean {
   return e?.code === 11000 || /E11000/.test(String(e?.message ?? ''));
 }
 
+function isMissionVisibleToCaller(
+  state: Record<string, unknown>,
+  caller: LegacyAdoptionCaller,
+): boolean {
+  if (caller.trusted) return true;
+  if (state.owner_id === caller.user_id) return true;
+  return Boolean(state.shared_id);
+}
+
 /**
  * First-access adoption of a legacy `memory_missions` record into the unified
  * `mission_states` store. Returns the unified state when the mission exists
- * (before or after adoption), or null when no legacy mission is visible to the
- * caller. Idempotent and race-safe.
+ * (before or after adoption) AND is visible to the caller, or null otherwise.
+ * Visibility is enforced on both the existing-state fast path and the legacy
+ * record path. Idempotent and race-safe.
  */
 export async function adoptLegacyMissionForCaller(
   db: Db,
@@ -109,7 +119,11 @@ export async function adoptLegacyMissionForCaller(
   const existing = await db
     .collection(COLLECTIONS.missionStates)
     .findOne({ mission_id: legacyMissionId }, { projection: { _id: 0 } });
-  if (existing) return existing as unknown as MissionState;
+  if (existing) {
+    return isMissionVisibleToCaller(existing as Record<string, unknown>, caller)
+      ? (existing as unknown as MissionState)
+      : null;
+  }
 
   const legacyColl = db.collection('memory_missions');
   const legacy = (await legacyColl.findOne({ _id: legacyMissionId } as any))
@@ -130,7 +144,11 @@ export async function adoptLegacyMissionForCaller(
       const raced = await db
         .collection(COLLECTIONS.missionStates)
         .findOne({ mission_id: legacyMissionId }, { projection: { _id: 0 } });
-      if (raced) return raced as unknown as MissionState;
+      if (raced) {
+        return isMissionVisibleToCaller(raced as Record<string, unknown>, caller)
+          ? (raced as unknown as MissionState)
+          : null;
+      }
     }
     throw err;
   }

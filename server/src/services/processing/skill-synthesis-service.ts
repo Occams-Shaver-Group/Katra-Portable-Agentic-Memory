@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { llmService } from '../infrastructure/llm-service.js';
 import { SkillLoaderService } from '../memory/skill-loader-service.js';
+import { getCaller } from '../../kernel/auth/caller-identity.js';
 import type { CandidateSkillSpec, SkillCategory } from '../../types/memory.js';
 
 const ALLOWED_SKILL_CATEGORIES: readonly SkillCategory[] = [
@@ -80,6 +81,42 @@ export function resolveSkillsRoot(): string {
 export function isPathWithinRoot(root: string, candidate: string): boolean {
   const rel = path.relative(path.resolve(root), path.resolve(candidate));
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/**
+ * Writing to the shared skills root changes the prompt/behaviour of every
+ * identity, so only a trusted caller (loopback / admin key) may synthesize.
+ */
+function requireTrustedSkillWriter(): void {
+  if (!getCaller().trusted) {
+    throw new Error('Not authorized: skill synthesis requires a trusted caller (operator)');
+  }
+}
+
+/**
+ * Skills live in one identity-agnostic tree loaded for every tenant. A new
+ * synthesis must never overwrite (or shadow across categories) an existing
+ * skill; edits go through the explicit refinement path, not a create.
+ */
+function assertSkillTargetIsNew(root: string, name: string): void {
+  for (const category of ALLOWED_SKILL_CATEGORIES) {
+    const existing = path.resolve(root, category, name, 'SKILL.md');
+    if (fs.existsSync(existing)) {
+      throw new Error(`Skill "${name}" already exists; refusing to overwrite a shared skill`);
+    }
+  }
+}
+
+/** Create-only write: races with another writer surface as EEXIST, never overwrite. */
+function writeNewSkillFile(skillPath: string, content: string, name: string): void {
+  try {
+    fs.writeFileSync(skillPath, content, { encoding: 'utf-8', flag: 'wx' });
+  } catch (error: any) {
+    if (error?.code === 'EEXIST') {
+      throw new Error(`Skill "${name}" already exists; refusing to overwrite a shared skill`);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -226,6 +263,7 @@ export class SkillSynthesisService {
     error?: string;
   }> {
     try {
+    requireTrustedSkillWriter();
     const totalObs = spec.success_count + spec.failure_count;
     const successRate = totalObs > 0 ? spec.success_count / totalObs : 0.5;
     const confidence = Math.min(0.95, Math.max(0.1, successRate));
@@ -236,6 +274,7 @@ export class SkillSynthesisService {
     }
     const name = normalizeSkillName(rawName);
     const category = normalizeSkillCategory(spec.category);
+    assertSkillTargetIsNew(resolveSkillsRoot(), name);
     const title = sanitizePromptField(spec.title, 200);
     const description = sanitizePromptField(spec.description, 500);
     const sequence = Array.isArray(spec.observed_sequence) ? spec.observed_sequence : [];
@@ -320,7 +359,7 @@ Return ONLY the valid SKILL.md content. No explanations, no markdown outside the
       if (!isPathWithinRoot(root, skillPath)) {
         throw new Error('Resolved skill path escapes the skills root');
       }
-      fs.writeFileSync(skillPath, skillContent, 'utf-8');
+      writeNewSkillFile(skillPath, skillContent, name);
 
       // Refresh the skill loader
       try {
@@ -344,10 +383,12 @@ Return ONLY the valid SKILL.md content. No explanations, no markdown outside the
     category: SkillCategory,
   ): Promise<{ success: boolean; skillPath?: string; error?: string }> {
     try {
+    requireTrustedSkillWriter();
     const safeDescription = sanitizePromptField(description, 1000);
     const normalizedCategory = normalizeSkillCategory(category);
     // Generate kebab-case name from description
     const name = normalizeSkillName(safeDescription);
+    assertSkillTargetIsNew(resolveSkillsRoot(), name);
 
     // Derive title from description
     const title = safeDescription
@@ -427,7 +468,7 @@ Return ONLY the valid SKILL.md content. No explanations, no markdown outside the
       if (!isPathWithinRoot(root, skillPath)) {
         throw new Error('Resolved skill path escapes the skills root');
       }
-      fs.writeFileSync(skillPath, skillContent, 'utf-8');
+      writeNewSkillFile(skillPath, skillContent, name);
 
       // Refresh the skill loader
       try {

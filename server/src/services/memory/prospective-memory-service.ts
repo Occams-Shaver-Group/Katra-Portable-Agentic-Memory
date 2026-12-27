@@ -14,6 +14,7 @@
 import { Db, ObjectId } from 'mongodb';
 import { llmService } from '../infrastructure/llm-service.js';
 import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
+import { getCaller, SAFE_DEFAULT_CALLER } from '../../kernel/auth/caller-identity.js';
 
 /**
  * Escape stored mission/journal text for prompt interpolation: remove control
@@ -92,6 +93,29 @@ export class ProspectiveMemoryService {
 
   constructor(db: Db) {
     this.db = db;
+  }
+
+  /**
+   * Resolve the owner identity a mission mutation is allowed to touch.
+   * Authenticated untrusted callers are pinned to their own identity; trusted
+   * callers may name an explicit owner; caller-less internal calls must name
+   * one. The result is always used in the update filter.
+   */
+  private resolveMissionOwner(user_id?: string): string {
+    const caller = getCaller();
+    const provided =
+      typeof user_id === 'string' && user_id.trim().length > 0 ? user_id.trim() : undefined;
+    if (caller.trusted) return provided ?? caller.user_id;
+    if (caller !== SAFE_DEFAULT_CALLER) return caller.user_id;
+    if (!provided) {
+      throw new Error('user_id is required to mutate a mission');
+    }
+    return provided;
+  }
+
+  /** Ownership-scoped mission filter — never update by `_id` alone. */
+  private missionScope(missionId: string, user_id?: string): Record<string, any> {
+    return { _id: missionId, user_id: this.resolveMissionOwner(user_id) };
   }
 
   /**
@@ -201,10 +225,11 @@ export class ProspectiveMemoryService {
   public async updateMissionStatus(
     missionId: string,
     status: Mission['status'],
-    reason?: string
+    reason?: string,
+    user_id?: string
   ): Promise<void> {
     await this.db.collection('memory_missions').updateOne(
-      { _id: missionId } as any,
+      this.missionScope(missionId, user_id) as any,
       { $set: { status, pause_reason: reason, updated_at: new Date() } }
     );
     console.log(`🎯 Mission ${missionId} → ${status}${reason ? ` (${reason})` : ''}`);
@@ -214,9 +239,10 @@ export class ProspectiveMemoryService {
    * Reactivate a COMPLETED or ABANDONED mission (set back to ACTIVE).
    * Useful when a mission was prematurely marked complete or abandoned.
    */
-  public async reactivateMission(missionId: string): Promise<Mission | null> {
+  public async reactivateMission(missionId: string, user_id?: string): Promise<Mission | null> {
+    const scope = this.missionScope(missionId, user_id);
     const result = await this.db.collection('memory_missions').findOneAndUpdate(
-      { _id: missionId, status: { $in: ['COMPLETED', 'ABANDONED'] } } as any,
+      { ...scope, status: { $in: ['COMPLETED', 'ABANDONED'] } } as any,
       {
         $set: {
           status: 'ACTIVE',
@@ -276,7 +302,7 @@ export class ProspectiveMemoryService {
 
       for (const m of abandoned) {
         await this.db.collection('memory_missions').updateOne(
-          { _id: m._id },
+          { _id: m._id, user_id: m.user_id },
           {
             $push: {
               self_journal: {
@@ -350,10 +376,11 @@ export class ProspectiveMemoryService {
   public async updateTaskStatus(
     missionId: string,
     taskId: string,
-    status: MissionTask['status']
+    status: MissionTask['status'],
+    user_id?: string
   ): Promise<void> {
     await this.db.collection('memory_missions').updateOne(
-      { _id: missionId, 'task_tree.id': taskId } as any,
+      { ...this.missionScope(missionId, user_id), 'task_tree.id': taskId } as any,
       {
         $set: { 'task_tree.$.status': status, updated_at: new Date() },
       }
@@ -428,7 +455,7 @@ export class ProspectiveMemoryService {
 
     // Mark old entry as deprecated
     await this.db.collection('agent_journal_manual').updateOne(
-      { _id: targetId },
+      { _id: targetId, user_id },
       { $set: { deprecated: true } }
     );
 
@@ -471,7 +498,8 @@ export class ProspectiveMemoryService {
     context: 'chat' | 'heartbeat' | 'autonomous' = 'chat'
   ): Promise<string[]> {
     const actions: string[] = [];
-    const mission = await this.getActiveMission(user_id);
+    const ownerUserId = this.resolveMissionOwner(user_id);
+    const mission = await this.getActiveMission(ownerUserId);
 
     // JOURNAL directives work even without an active mission —
     // the journal is agent-global, not mission-scoped.
@@ -492,16 +520,16 @@ export class ProspectiveMemoryService {
           if (isOperationalContext) {
             // Operational contexts (heartbeat, Full Auto) write to the heartbeat
             // journal so they don't pollute the agent's personal diary.
-            await this.appendHeartbeatJournal(user_id, entry);
+            await this.appendHeartbeatJournal(ownerUserId, entry);
             actions.push(`Heartbeat journal: ${entry.slice(0, 80)}...`);
           } else {
-            await this.appendJournal(user_id, entry, 'manual');
+            await this.appendJournal(ownerUserId, entry, 'manual');
             actions.push(`Journal: ${entry.slice(0, 80)}...`);
 
             // Also push to active mission's self_journal (mission-scoped journaling)
             if (mission) {
               await this.db.collection('memory_missions').updateOne(
-                { _id: mission._id } as any,
+                { _id: mission._id, user_id: ownerUserId } as any,
                 {
                   $push: {
                     self_journal: {
@@ -527,7 +555,7 @@ export class ProspectiveMemoryService {
       const lastSentence = lastParagraph.split(/[.!?]/).filter(s => s.trim().length > 20).pop()?.trim();
       const entry = lastSentence ? lastSentence + '.' : lastParagraph.slice(-200);
       if (entry.length > 10) {
-        await this.appendJournal(user_id, entry, 'manual');
+        await this.appendJournal(ownerUserId, entry, 'manual');
         actions.push(`Journal (conversational fallback): ${entry.slice(0, 80)}...`);
       }
     }
@@ -541,7 +569,7 @@ export class ProspectiveMemoryService {
       for (const m of doneMatches) {
         const taskId = m.match(/t\d+/i)?.[0];
         if (taskId) {
-          await this.updateTaskStatus(mission._id, taskId, 'COMPLETED');
+          await this.updateTaskStatus(mission._id, taskId, 'COMPLETED', ownerUserId);
           actions.push(`Marked ${taskId} as COMPLETED`);
         }
       }
@@ -554,7 +582,7 @@ export class ProspectiveMemoryService {
       for (const m of progressMatches) {
         const taskId = m.match(/t\d+/i)?.[0];
         if (taskId) {
-          await this.updateTaskStatus(mission._id, taskId, 'IN_PROGRESS');
+          await this.updateTaskStatus(mission._id, taskId, 'IN_PROGRESS', ownerUserId);
           actions.push(`Marked ${taskId} as IN_PROGRESS`);
         }
       }
@@ -570,7 +598,7 @@ export class ProspectiveMemoryService {
           const currentTasks = mission.task_tree as MissionTask[];
           const newId = `t${currentTasks.length + 1 + actions.filter(a => a.startsWith('Added')).length}`;
           await this.db.collection('memory_missions').updateOne(
-            { _id: mission._id } as any,
+            { _id: mission._id, user_id: ownerUserId } as any,
             {
               $push: { task_tree: { id: newId, description: desc, status: 'PENDING' } },
               $set: { updated_at: new Date() },
@@ -589,7 +617,7 @@ export class ProspectiveMemoryService {
         (t: MissionTask) => t.status === 'COMPLETED'
       );
       if (allDone) {
-        await this.updateMissionStatus(mission._id, 'COMPLETED');
+        await this.updateMissionStatus(mission._id, 'COMPLETED', undefined, ownerUserId);
         actions.push('Mission marked COMPLETED');
       } else {
         const pending = mission.task_tree.filter(
@@ -612,7 +640,7 @@ export class ProspectiveMemoryService {
         if (parts) {
           const entryIndex = parseInt(parts[1]);
           const correction = parts[2].trim();
-          await this.correctJournal(user_id, entryIndex, correction);
+          await this.correctJournal(ownerUserId, entryIndex, correction);
           actions.push(`Corrected journal entry ${entryIndex}`);
         }
       }
@@ -658,14 +686,17 @@ export class ProspectiveMemoryService {
    */
   public async updateMissionState(
     missionId: string,
-    conversationTurn: string
+    conversationTurn: string,
+    user_id?: string
   ): Promise<void> {
     // Skip auto-journaling if the turn contains an explicit manual JOURNAL directive
     const hasManualJournal = /JOURNAL:\s*.+/i.test(conversationTurn);
     // Guard: the mission document below is sent to the LLM (extractJson) for state updates.
     assertVaultCollectionAllowed('memory_missions', 'prospective-memory-service:updateMissionState');
-    const mission = await this.db.collection('memory_missions').findOne({ _id: missionId } as any);
+    const scope = this.missionScope(missionId, user_id);
+    const mission = await this.db.collection('memory_missions').findOne(scope as any);
     if (!mission || mission.status !== 'ACTIVE') return;
+    const ownerUserId = mission.user_id;
 
     try {
       const safeTaskTree = JSON.stringify(
@@ -711,7 +742,7 @@ Return ONLY JSON:
       if (update.task_updates && update.task_updates.length > 0) {
         for (const tu of update.task_updates) {
           await this.db.collection('memory_missions').updateOne(
-            { _id: missionId, 'task_tree.id': tu.id } as any,
+            { _id: missionId, user_id: ownerUserId, 'task_tree.id': tu.id } as any,
             { $set: { 'task_tree.$.status': tu.status } }
           );
         }
@@ -727,14 +758,14 @@ Return ONLY JSON:
           status: 'PENDING' as const,
         }));
         await this.db.collection('memory_missions').updateOne(
-          { _id: missionId } as any,
+          { _id: missionId, user_id: ownerUserId } as any,
           { $push: { task_tree: { $each: newTasks } } } as any
         );
       }
 
       // Update internal monologue
       await this.db.collection('memory_missions').updateOne(
-        { _id: missionId } as any,
+        { _id: missionId, user_id: ownerUserId } as any,
         { $set: { internal_monologue: update.internal_monologue, updated_at: new Date() } }
       );
 
@@ -753,7 +784,7 @@ Return ONLY JSON:
 
       // Mark complete if done
       if (update.mission_complete) {
-        await this.updateMissionStatus(missionId, 'COMPLETED');
+        await this.updateMissionStatus(missionId, 'COMPLETED', undefined, ownerUserId);
         console.log(`🎉 Mission complete: ${missionId}`);
       }
 
@@ -814,10 +845,11 @@ Return ONLY JSON:
   public async editTask(
     missionId: string,
     taskId: string,
-    description: string
+    description: string,
+    user_id?: string
   ): Promise<void> {
     await this.db.collection('memory_missions').updateOne(
-      { _id: missionId, 'task_tree.id': taskId } as any,
+      { ...this.missionScope(missionId, user_id), 'task_tree.id': taskId } as any,
       {
         $set: { 'task_tree.$.description': description, updated_at: new Date() },
       }
@@ -829,10 +861,11 @@ Return ONLY JSON:
    */
   public async deleteTask(
     missionId: string,
-    taskId: string
+    taskId: string,
+    user_id?: string
   ): Promise<void> {
     await this.db.collection('memory_missions').updateOne(
-      { _id: missionId } as any,
+      this.missionScope(missionId, user_id) as any,
       {
         $pull: { task_tree: { id: taskId } },
         $set: { updated_at: new Date() },
@@ -846,7 +879,8 @@ Return ONLY JSON:
   public async addTask(
     missionId: string,
     description: string,
-    status: MissionTask['status'] = 'PENDING'
+    status: MissionTask['status'] = 'PENDING',
+    user_id?: string
   ): Promise<void> {
     const newTask: MissionTask = {
       id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -854,7 +888,7 @@ Return ONLY JSON:
       status,
     };
     await this.db.collection('memory_missions').updateOne(
-      { _id: missionId } as any,
+      this.missionScope(missionId, user_id) as any,
       {
         $push: { task_tree: newTask },
         $set: { updated_at: new Date() },
@@ -867,10 +901,11 @@ Return ONLY JSON:
    */
   public async editMissionGoal(
     missionId: string,
-    meta_goal: string
+    meta_goal: string,
+    user_id?: string
   ): Promise<void> {
     await this.db.collection('memory_missions').updateOne(
-      { _id: missionId } as any,
+      this.missionScope(missionId, user_id) as any,
       {
         $set: { meta_goal, updated_at: new Date() },
       }
@@ -893,7 +928,7 @@ Return ONLY JSON:
     const targetId = entries[entryIndex]._id;
 
     await this.db.collection('agent_journal_manual').updateOne(
-      { _id: targetId },
+      { _id: targetId, user_id },
       {
         $set: {
           entry: newText,
@@ -919,7 +954,7 @@ Return ONLY JSON:
     const targetId = entries[entryIndex]._id;
 
     await this.db.collection('agent_journal_manual').updateOne(
-      { _id: targetId },
+      { _id: targetId, user_id },
       { $set: { deprecated: true } }
     );
   }

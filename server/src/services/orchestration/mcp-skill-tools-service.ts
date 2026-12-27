@@ -30,6 +30,17 @@ const skillSynthesisService = SkillSynthesisService.get_instance();
 const skillRefinementService = SkillRefinementService.get_instance();
 
 /**
+ * Skill names are path-safe kebab-case slugs. Validate them at the MCP
+ * boundary so a loader/refinement call can never receive traversal sequences,
+ * separators, control characters or an unbounded string.
+ */
+const SkillNameSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Invalid skill name: expected lowercase letters, digits and hyphens');
+
+/**
  * Mutating skill tools write shared skill files / confidence state across
  * identities. They are restricted to a trusted caller (loopback / admin key);
  * untrusted client keys and the unresolved safe-default caller are refused
@@ -66,7 +77,7 @@ export async function handleSearchKatraSkills(args: unknown): Promise<TextConten
 }
 
 export async function handleLoadKatraSkill(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ name: z.string() }).parse(args);
+  const input = z.object({ name: SkillNameSchema }).parse(args);
   const result = skillLoaderService.load(input.name);
   if (!result) return [{ type: 'text', text: `Skill "${input.name}" not found. Use search_katra_skills to discover available skills.` }];
   const { metadata, content } = result;
@@ -124,7 +135,7 @@ Use \`load_katra_skill\` to view the full content.` }];
 }
 
 export async function handleGetSkillFeedback(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ skill_name: z.string() }).parse(args);
+  const input = z.object({ skill_name: SkillNameSchema }).parse(args);
   const skill = skillLoaderService.load(input.skill_name);
   if (!skill) return [{ type: 'text', text: `Skill "${input.skill_name}" not found.` }];
   const { metadata } = skill;
@@ -279,7 +290,7 @@ export async function handleListSkillCandidates(_args: unknown): Promise<TextCon
 
 export async function handleRecordSkillOutcome(args: unknown): Promise<TextContent[]> {
   const input = z.object({
-    skill_name: z.string(),
+    skill_name: SkillNameSchema,
     outcome: z.enum(['success', 'partial', 'failure']),
     notes: z.string().optional(),
     task_description: z.string().optional(),
@@ -310,7 +321,7 @@ Feedback is persisted to MongoDB and will inform future skill refinement.` }];
 
 export async function handleListSkillFeedback(args: unknown): Promise<TextContent[]> {
   const input = z.object({
-    skill_name: z.string(),
+    skill_name: SkillNameSchema,
     limit: z.number().int().min(1).max(100).optional().default(20),
     offset: z.number().int().min(0).optional().default(0),
   }).parse(args);
@@ -346,7 +357,7 @@ export async function handleListSkillFeedback(args: unknown): Promise<TextConten
 }
 
 export async function handleRefineSkill(args: unknown): Promise<TextContent[]> {
-  const input = z.object({ skill_name: z.string() }).parse(args);
+  const input = z.object({ skill_name: SkillNameSchema }).parse(args);
   const denied = requireTrustedSkillCaller();
   if (denied) return denied;
   

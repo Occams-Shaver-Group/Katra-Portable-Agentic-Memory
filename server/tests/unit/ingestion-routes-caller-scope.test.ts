@@ -183,14 +183,14 @@ describe('REST ingestion routes — caller attribution + write scope (F0.3)', ()
       expect(state.dispatches[0].user_id).toBe('agent-b');
     });
 
-    it('an explicit shared_id is honored', async () => {
+    it('an untrusted caller-supplied shared_id is ignored in favor of the default scope', async () => {
       const res = await post(AGENT_A_KEY, '/api/v1/ingestion/ingest', ingestBody({ shared_id: 'team-x' }));
       expect(res.status).toBe(200);
 
       expect(state.extractions).toHaveLength(1);
       expect(state.extractions[0].user_id).toBe('agent-a');
-      expect(state.extractions[0].shared_id).toBe('team-x');
-      expect(state.dispatches[0].shared_id).toBe('team-x');
+      expect(state.extractions[0].shared_id).toBe('my-team');
+      expect(state.dispatches[0].shared_id).toBe('my-team');
     });
 
     it('private: true yields no shared_id on the extraction context', async () => {
@@ -237,7 +237,7 @@ describe('REST ingestion routes — caller attribution + write scope (F0.3)', ()
       expect(state.dispatches.map((c) => c.shared_id)).toEqual(['my-team', 'my-team']);
     });
 
-    it('batch items honor explicit shared_id and private per item', async () => {
+    it('batch items ignore untrusted shared_id and honor private per item', async () => {
       const res = await post(AGENT_A_KEY, '/api/v1/ingestion/ingest/batch', {
         inputs: [
           { input_text: 'batch explicit shared', session_id: 'sess-b-4', shared_id: 'team-x' },
@@ -249,7 +249,7 @@ describe('REST ingestion routes — caller attribution + write scope (F0.3)', ()
       expect(body.summary.successful_items).toBe(2);
 
       expect(state.extractions).toHaveLength(2);
-      expect(state.extractions[0].shared_id).toBe('team-x');
+      expect(state.extractions[0].shared_id).toBe('my-team');
       expect(state.extractions[1].shared_id).toBeUndefined();
       expect(state.extractions[1].user_id).toBe('agent-a');
     });

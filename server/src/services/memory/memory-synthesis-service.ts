@@ -12,7 +12,7 @@
 
 import { Db } from 'mongodb';
 import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
-import { resolveUserId } from '../../kernel/auth/caller-identity.js';
+import { getCaller, resolveUserId, SAFE_DEFAULT_CALLER } from '../../kernel/auth/caller-identity.js';
 import { buildScopeFilter } from './memory-scope-service.js';
 
 /**
@@ -30,9 +30,19 @@ function escapeGraphText(value: unknown, maxLength = 300): string {
   return text.slice(0, maxLength).replace(/</g, '‹').replace(/>/g, '›');
 }
 
-/** Resolve the scope user id, falling back to the caller identity so strict scope always gets an id. */
+/**
+ * Resolve the scope user id through the kernel IDOR guard.
+ *
+ * A resolved caller (MCP/REST request) is always bound to its own identity for
+ * untrusted keys; only a trusted caller (loopback/admin) may target another
+ * identity. When there is no request-scoped caller at all (internal batch /
+ * direct service use, caller.resolved !== true), an explicit non-empty scope
+ * is honoured; an empty/missing scope falls back to the safe default scope.
+ */
 function scopeUserId(userId: unknown): string {
+  const caller = getCaller();
   const provided = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
+  if (caller !== SAFE_DEFAULT_CALLER) return resolveUserId(provided);
   return provided ?? resolveUserId();
 }
 

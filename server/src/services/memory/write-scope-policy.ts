@@ -85,7 +85,7 @@ export interface WriteScopeRequest {
   user_id?: string;
   /** Explicit opt-out: store with no shared_id at all. */
   private?: boolean;
-  /** Explicit shared scope override (ignored for personal kinds / private). */
+  /** Explicit shared scope override (honored for trusted callers only; ignored for personal kinds / private). */
   shared_id?: string;
 }
 
@@ -104,6 +104,9 @@ export interface WriteScopeResult {
  *   IDOR boundary as F1's resolveUserId.
  * - personal kinds (`PERSONAL_KINDS`) always return shared_id: null, even
  *   when the caller requests a shared scope.
+ * - shared_id: like user_id, an explicit shared scope override is honored
+ *   for trusted callers only; untrusted callers are pinned to the default
+ *   shared scope so they cannot inject memory into an arbitrary shared bucket.
  * - everything else defaults to `shared_id: 'my-team'` (still carrying the
  *   writer's user_id) unless `requested.private === true`.
  */
@@ -126,7 +129,9 @@ export function resolveWriteScope(args: {
   let shared_id: string | null = null;
   if (!personal && !optedOut) {
     const requestedSharedId =
-      typeof requested?.shared_id === 'string' && requested.shared_id.trim().length > 0
+      caller.trusted &&
+      typeof requested?.shared_id === 'string' &&
+      requested.shared_id.trim().length > 0
         ? requested.shared_id.trim()
         : undefined;
     shared_id = requestedSharedId || DEFAULT_SHARED_ID;

@@ -92,10 +92,21 @@ async function main() {
   // ── REST API Server (Hono) ──
   const app = new Hono();
 
-  // Middleware
+  // Middleware — baseline browser security headers (API + dashboard share this
+  // origin). CSP keeps the dashboard's inline scripts/styles working while
+  // forbidding framing, plugins, object embeds and cross-origin base/form
+  // targets; X-Powered-By is no longer advertised.
   app.use('*', async (c, next) => {
-    c.header('X-Powered-By', 'Katra');
     c.header('X-Version', '1.0.0');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    c.header(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+    );
+    c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    c.header('Cross-Origin-Resource-Policy', 'same-origin');
     await next();
   });
 

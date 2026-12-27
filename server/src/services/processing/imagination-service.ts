@@ -1471,7 +1471,15 @@ export function imaginationIdempotencyKey(
   cycleId: string,
   seedSource: string,
 ): string {
-  return `imagination:${userId}:${missionId}:${cycleId}:${seedSource}`;
+  // Length-prefix every segment so no value can impersonate a separator and
+  // two distinct tuples can never collapse to the same key.
+  const encoded = [userId, missionId, cycleId, seedSource]
+    .map((segment) => {
+      const text = String(segment);
+      return `${text.length}:${text}`;
+    })
+    .join('|');
+  return `imagination:v2:${encoded}`;
 }
 
 /** One in-process single-flight slot per idempotency key. */
@@ -1549,7 +1557,10 @@ export class ImaginationService {
     const prngSeed = hashSeed(seedSource);
     const idempotencyKey = imaginationIdempotencyKey(userId, missionId, cycleId, seedSource);
 
-    const existing = await this.runs().findOne({ idempotency_key: idempotencyKey }, { projection: { _id: 0 } });
+    const existing = await this.runs().findOne(
+      { idempotency_key: idempotencyKey, user_id: userId },
+      { projection: { _id: 0 } },
+    );
     if (existing) return this.replay(existing as unknown as ImaginationRun);
 
     const pending = inFlight.get(idempotencyKey);

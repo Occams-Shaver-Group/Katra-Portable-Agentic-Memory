@@ -102,6 +102,39 @@ class TestFwRestoreSecurity(unittest.TestCase):
             self.assertIn("symlink", r["evidence"])
             self.assertFalse(any("net-agent-fw-restore.sh" in " ".join(c)
                                  for c in ctx.calls))
+            # The symlink target must not be followed/modified.
+            with open(victim, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "original")
+
+    def test_rejects_hardlinked_restore_target(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as out:
+            self._valid_snap(td)
+            victim = os.path.join(out, "victim")
+            with open(victim, "w") as f:
+                f.write("original")
+            os.link(victim, os.path.join(td, "restore-target"))
+            ctx = FakeCtx(config={"state_dir": td})
+            r = run_skill("s15_fw_restore", ctx)
+            self.assertEqual(r["status"], "failed")
+            self.assertIn("hard links", r["evidence"])
+            self.assertFalse(any("net-agent-fw-restore.sh" in " ".join(c)
+                                 for c in ctx.calls))
+            with open(victim, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "original")
+
+    def test_rejects_group_or_world_writable_state_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._valid_snap(td)
+            os.chmod(td, 0o777)
+            try:
+                ctx = FakeCtx(config={"state_dir": td})
+                r = run_skill("s15_fw_restore", ctx)
+            finally:
+                os.chmod(td, 0o700)
+            self.assertEqual(r["status"], "failed")
+            self.assertFalse(any("net-agent-fw-restore.sh" in " ".join(c)
+                                 for c in ctx.calls))
+            self.assertFalse(os.path.exists(os.path.join(td, "restore-target")))
 
 
 class TestProfileRebuildSecretHandling(unittest.TestCase):
