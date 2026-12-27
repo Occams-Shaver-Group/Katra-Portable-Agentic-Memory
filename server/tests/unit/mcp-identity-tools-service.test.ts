@@ -163,7 +163,7 @@ describe('handleGetMyIdentity', () => {
 
   it('includes the rationale line only when a rationale is present', async () => {
     h.getAgentIdentity.mockResolvedValue({
-      name: 'Shoshin',
+      name: 'agent-a',
       chosen_by: 'agent',
       established: '2026-07-01',
       rationale: 'A beginner mind that never stops asking.',
@@ -172,7 +172,7 @@ describe('handleGetMyIdentity', () => {
     expect(result).toEqual([{
       type: 'text',
       text: '## Identity\n\n'
-        + '**name:** Shoshin\n'
+        + '**name:** agent-a\n'
         + `**user_id:** ${DEFAULT_USER_ID}\n`
         + '**established:** 2026-07-01\n'
         + '**chosen_by:** agent\n'

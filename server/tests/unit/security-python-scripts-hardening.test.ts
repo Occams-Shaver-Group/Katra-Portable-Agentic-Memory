@@ -287,7 +287,7 @@ ig = load(
 )
 for good in ('127.0.0.1', 'localhost', '::1', '127.0.0.42'):
     check(ig.is_loopback_bind(good), 'loopback rejected: ' + good)
-for bad in ('0.0.0.0', '192.168.1.5', 'example.com', '::'):
+for bad in ('0.0.0.0', '192.0.2.5', 'example.com', '::'):
     check(not ig.is_loopback_bind(bad), 'non-loopback accepted: ' + bad)
 ig.BIND = '0.0.0.0'
 check(ig.main() != 0, 'driver must refuse non-loopback bind')

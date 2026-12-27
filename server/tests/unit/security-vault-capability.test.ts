@@ -253,7 +253,7 @@ describe('vaultHttp SSRF guard — IPv4-mapped IPv6 and reserved addresses', () 
     '::FFFF:7F00:1', // uppercase
     '::ffff:a00:1', // 10.0.0.1
     '::ffff:a9fe:a9fe', // 169.254.169.254 metadata
-    '::ffff:c0a8:101', // 192.168.1.1
+    '::ffff:c0a8:101', // IPv4-mapped RFC1918
     '::ffff:ac10:1', // 172.16.0.1
     '::ffff:127.0.0.1', // dotted mapped loopback
     '::ffff:169.254.169.254', // dotted mapped metadata

@@ -1,7 +1,7 @@
 /**
  * Regression: migration snapshots must preserve BSON types (F6.1 / Phase 7 fix).
  *
- * Found in the real-data migration rehearsal on thebrick (2026-12-26):
+ * Found in the real-data migration rehearsal on host-a (2026-12-26):
  * `structuredClone(doc)` in the snapshot store stripped the ObjectId prototype,
  * so the restored document carried a plain-object `_id` and, on the re-apply
  * after a reverse, every snapshot id collapsed to

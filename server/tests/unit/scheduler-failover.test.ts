@@ -1,5 +1,5 @@
 /**
- * F7.7 — standby leader re-election (found on thebrick in the multi-replica
+ * F7.7 — standby leader re-election (found on host-a in the multi-replica
  * staging test, 2026-12-26): a replica that starts while another holds the
  * scheduler lease stayed `held: false, reason: 'held'` forever, even after the
  * leader died and the lease key expired. The registry now arms a retry tick
