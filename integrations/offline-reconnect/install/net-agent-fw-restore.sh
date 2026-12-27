@@ -9,11 +9,26 @@ TARGET_FILE="$STATE/restore-target"
 
 SRC="$(cat "$TARGET_FILE" 2>/dev/null || true)"
 [ -n "$SRC" ] || { echo "no restore-target file at $TARGET_FILE"; exit 1; }
+STATE_REAL="$(readlink -f "$STATE" 2>/dev/null || true)"
+BACKUP_REAL="$STATE_REAL/fw-backup"
+[ -n "$STATE_REAL" ] && [ -d "$BACKUP_REAL" ] || { echo "snapshot root missing: $BACKUP_REAL"; exit 2; }
 case "$SRC" in
   "$STATE"/fw-backup/snap-*) : ;;
   *) echo "refusing unsafe path: $SRC"; exit 2 ;;
 esac
-[ -d "$SRC" ] || { echo "snapshot missing: $SRC"; exit 3; }
+[ -L "$SRC" ] && { echo "refusing symlink snapshot: $SRC"; exit 2; }
+SRC_REAL="$(readlink -f "$SRC" 2>/dev/null || true)"
+case "$SRC_REAL" in
+  "$BACKUP_REAL"/snap-*) : ;;
+  *) echo "refusing symlink/escaping snapshot: $SRC"; exit 2 ;;
+esac
+[ -d "$SRC_REAL" ] || { echo "snapshot missing: $SRC"; exit 3; }
+for entry in "$SRC_REAL"/* "$SRC_REAL"/.[!.]*; do
+  [ -e "$entry" ] || continue
+  [ -L "$entry" ] && { echo "refusing symlink in snapshot: $entry"; exit 2; }
+  [ -f "$entry" ] || { echo "refusing non-regular snapshot entry: $entry"; exit 2; }
+done
+SRC="$SRC_REAL"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BAK="/lib/firmware/.net-agent-prerestore-$STAMP"

@@ -60,11 +60,11 @@ class EntityResolver {
    * Resolve entity to canonical form, merging duplicates
    */
   async resolveEntity(context: EntityResolutionContext): Promise<ResolvedEntity> {
+    // Never log entity text or caller/session identifiers (PII).
     console.log('🔗 Resolving entity:', {
-      text: context.entityText,
       type: context.entityType || 'unknown',
-      userId: context.userId,
-      sessionId: context.sessionId?.slice(-12)
+      textLength: typeof context.entityText === 'string' ? context.entityText.length : 0,
+      hasSession: Boolean(context.sessionId),
     });
 
     const db = get_database();
@@ -447,8 +447,8 @@ class EntityResolver {
     context: EntityResolutionContext
   ): Promise<ResolvedEntity> {
     console.log('🔀 Merging entities:', {
-      entity1: entity1.properties?.name,
-      entity2: entity2.properties?.name,
+      entity1Id: entity1.id,
+      entity2Id: entity2.id,
       reason: 'high_similarity'
     });
 
@@ -694,7 +694,7 @@ class EntityResolver {
     entitiesMerged: number;
     entitiesUpdated: number;
   }> {
-    console.log('🔄 Starting batch entity resolution for user:', userId);
+    console.log('🔄 Starting batch entity resolution');
 
     const clusters = await this.findEntityClusters(userId);
     let entitiesMerged = 0;

@@ -5,10 +5,10 @@
  * Knowledge Graph compaction pipeline.
  */
 
-import { timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import { getCompactionQueueService, getSemanticMemoryService, getMemorySynthesisService } from '../services/orchestration/graph-routes-service.js';
 import { getCaller } from '../utils/caller-identity.js';
+import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 
 /**
  * Resolve the user_id a knowledge-graph request may read or process.
@@ -22,13 +22,6 @@ function resolveGraphUserId(requested?: unknown): string {
         return requested.trim();
     }
     return caller.user_id;
-}
-
-function safeEqual(a: string, b: string): boolean {
-    const ab = Buffer.from(a);
-    const bb = Buffer.from(b);
-    if (ab.length !== bb.length) return false;
-    return timingSafeEqual(ab, bb);
 }
 
 // Minimal in-memory rate limiter for the LLM-backed build-from-facts endpoint.
@@ -62,22 +55,10 @@ function checkBuildRateLimit(userId: string): number | null {
 export function create_knowledge_graph_routes(): Hono {
   const router = new Hono();
 
-  // Route-level auth guard — mirrors memory-routes.ts pattern.
-  // In dev mode (KATRA_API_KEY unset) this passes through, consistent with the
-  // rest of the codebase. The user-scoping fix in build-from-facts independently
-  // prevents cross-tenant data exposure even in that dev passthrough mode.
-  router.use('*', async (c, next) => {
-    const apiKey = process.env.KATRA_API_KEY;
-    if (!apiKey) {
-      return next();
-    }
-    const header = c.req.header('Authorization') ?? '';
-    const presented = /^Bearer\s+(.+)$/i.exec(header)?.[1];
-    if (!presented || !safeEqual(presented, apiKey)) {
-      return c.json({ error: 'Unauthorized', message: 'API key required' }, 401);
-    }
-    return next();
-  });
+  // Route-level auth guard — use the shared Katra auth middleware so this
+  // surface fails closed when no key is configured instead of passing through
+  // on an unset KATRA_API_KEY env var.
+  router.use('*', createKatraAuthMiddleware());
 
   /**
    * POST /activity — Register user activity (typing, interaction).

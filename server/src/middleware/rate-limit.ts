@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import type { IncomingMessage } from 'node:http';
 import { createHash } from 'crypto';
 import { get_redis_client } from '../database/redis-connection.js';
 
@@ -13,7 +14,7 @@ interface RateLimitOptions {
    */
   failOpen?: boolean;
   /**
-   * 'ip'    — rate-limit by client IP (default; spoofable behind untrusted proxies)
+   * 'ip'    — rate-limit by the socket peer address (default)
    * 'apiKey'— rate-limit by a hash of the Authorization header, better for
    *           authenticated endpoints where IP is less meaningful
    */
@@ -31,21 +32,55 @@ const INCR_WITH_TTL_SCRIPT = `
   return cur
 `;
 
-function get_client_ip(c: Context): string {
-  // DEPLOYMENT NOTE: header trust order assumes a Cloudflare or similar
-  // trusted-proxy topology. CF-Connecting-IP cannot be spoofed by the client.
-  // X-Forwarded-For: take the rightmost entry (appended by our proxy, not client).
-  const cf = c.req.header('CF-Connecting-IP');
-  if (cf) return cf;
+/**
+ * Trusting client-supplied forwarding headers is only safe when an operator
+ * explicitly declares a trusted reverse proxy. Opt in with
+ * KATRA_TRUST_PROXY=true (or TRUST_PROXY=true); otherwise the headers are
+ * ignored and the socket peer address is the identity.
+ */
+function trust_proxy_enabled(): boolean {
+  const raw = process.env.KATRA_TRUST_PROXY ?? process.env.TRUST_PROXY ?? '';
+  return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
+}
 
-  const xff = c.req.header('X-Forwarded-For');
-  if (xff) {
-    const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
-    const rightmost = parts[parts.length - 1];
-    if (rightmost) return rightmost;
+function normalize_ip(address: string): string {
+  return address.startsWith('::ffff:') ? address.slice(7) : address;
+}
+
+function get_socket_ip(c: Context): string | undefined {
+  const incoming = (c.env as { incoming?: IncomingMessage } | undefined)?.incoming;
+  const fromIncoming = incoming?.socket?.remoteAddress;
+  if (typeof fromIncoming === 'string' && fromIncoming.trim()) {
+    return normalize_ip(fromIncoming.trim());
   }
+  // Some adapters expose the socket on the raw request.
+  const rawAddress = (c.req.raw as unknown as { socket?: { remoteAddress?: string } })?.socket
+    ?.remoteAddress;
+  if (typeof rawAddress === 'string' && rawAddress.trim()) {
+    return normalize_ip(rawAddress.trim());
+  }
+  return undefined;
+}
 
-  return c.req.header('X-Real-IP') || 'unknown';
+function get_client_ip(c: Context): string {
+  const socketIp = get_socket_ip(c);
+  if (trust_proxy_enabled()) {
+    // Trusted-proxy topology only: CF-Connecting-IP is appended by Cloudflare;
+    // X-Forwarded-For rightmost entry is appended by our proxy, not the client.
+    const cf = c.req.header('CF-Connecting-IP')?.trim();
+    if (cf) return cf;
+
+    const xff = c.req.header('X-Forwarded-For');
+    if (xff) {
+      const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+      const rightmost = parts[parts.length - 1];
+      if (rightmost) return rightmost;
+    }
+
+    const realIp = c.req.header('X-Real-IP')?.trim();
+    if (realIp) return realIp;
+  }
+  return socketIp || 'unknown';
 }
 
 function get_identity(c: Context, mode: 'ip' | 'apiKey'): string {

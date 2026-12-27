@@ -53,6 +53,7 @@ vi.mock('../../src/database/redis-connection.js', () => ({
 
 vi.mock('../../src/services/memory/memory-scope-service.js', () => ({
   getMemoryScope: async () => ({ mode: 'personal', shared_id: null, hybrid_visible_user_ids: [] }),
+  buildScopeFilter: async (user_id?: string) => ({ user_id: user_id ?? 'katra' }),
   invalidateScopeCache: () => {},
   DEFAULT_USER_ID: 'katra',
 }));
@@ -430,7 +431,11 @@ describe('admin-service: read handlers return { status, body }', () => {
       }),
     };
 
-    const found = await getMemorySearch({ query: 'known-item payload', collection: 'episodic', limit: '10' });
+    const admin = { caller: { user_id: 'katra', trusted: true, resolved: true }, isAdmin: true };
+    const found = await getMemorySearch(
+      { query: 'known-item payload', collection: 'episodic', limit: '10' },
+      admin,
+    );
     expect(found.status).toBe(200);
     expect(found.body.success).toBe(true);
     expect(found.body.results).toHaveLength(1);
@@ -442,7 +447,10 @@ describe('admin-service: read handlers return { status, body }', () => {
     });
     expect('score' in found.body.results[0]).toBe(true);
 
-    const missing = await getMemorySearch({ query: 'zzzqqq-nonexistent', collection: 'episodic' });
+    const missing = await getMemorySearch(
+      { query: 'zzzqqq-nonexistent', collection: 'episodic' },
+      admin,
+    );
     expect(missing.status).toBe(200);
     expect(missing.body.results).toEqual([]);
   });

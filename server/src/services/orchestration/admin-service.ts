@@ -59,8 +59,8 @@ import { get_redis_client } from '../../database/redis-connection.js';
 import { llmService } from '../infrastructure/llm-service.js';
 import { backgroundProcessor } from '../processing/background-processor.js';
 import { IndexManager } from '../../database/index-management.js';
-import { get_error_message, get_error_stack } from '../../utils/error-utils.js';
-import { getMemoryScope, invalidateScopeCache, DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
+import { get_error_message } from '../../utils/error-utils.js';
+import { getMemoryScope, buildScopeFilter, invalidateScopeCache, DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
 import { get_llm_config_from_db, save_llm_config_to_db, type LLMConfig } from '../infrastructure/llm-service.js';
 import { entityResolver } from '../memory/entity-resolver.js';
 import { getAgentIdentity, setAgentIdentity } from '../infrastructure/agent-identity.js';
@@ -80,7 +80,7 @@ import {
 // on the rollout view.
 import { notePersonalityDeprecation } from './personality-deprecation-telemetry.js';
 import { embeddingService } from '../infrastructure/embedding-service.js';
-import type { CallerIdentity } from '../../kernel/auth/caller-identity.js';
+import { getCaller, type CallerIdentity } from '../../kernel/auth/caller-identity.js';
 
 /** Result envelope returned by every service function (status + response body). */
 export interface AdminResult<T = any> {
@@ -125,8 +125,18 @@ const COLLECTION_ALIASES: Record<string, string> = {
   reflective_journals: 'reflective_journals',
 };
 
-const resolveCollection = (col: string): string =>
-  COLLECTION_ALIASES[col] ?? COLLECTION_ALIASES[col.toLowerCase()] ?? col;
+/**
+ * Resolve a requested collection name to a canonical memory collection.
+ * Only the known aliases/canonical names are accepted — an arbitrary value
+ * must never reach db.collection() (arbitrary collection read). Returns null
+ * for unknown names so the caller can reject the request with 400.
+ */
+const resolveCollection = (col: string): string | null => {
+  const key = col.trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(COLLECTION_ALIASES, key)) return null;
+  const resolved = COLLECTION_ALIASES[key];
+  return MEMORY_COLLECTIONS.includes(resolved) ? resolved : null;
+};
 
 /**
  * Collections whose keyword pass uses the Mongo text index ($text): both carry
@@ -180,12 +190,16 @@ const buildCollectionFilter = (
   textClauses: Array<Record<string, any>> | null,
 ): Record<string, any> => {
   if (col === 'knowledge_nodes' || col === 'reflective_journals') {
-    if (!textClauses) return {};
-    const clauses = textClauses.filter((c) => {
+    const clauses = (textClauses ?? []).filter((c) => {
       const k = Object.keys(c)[0];
       return k === 'name' || k === 'narrative';
     });
-    return clauses.length > 0 ? { $or: clauses } : {};
+    const textFilter = clauses.length > 0 ? { $or: clauses } : {};
+    // The base scope/user filter must always apply: combine both with $and
+    // rather than replacing base with the keyword $or.
+    if (Object.keys(base).length === 0) return textFilter;
+    if (Object.keys(textFilter).length === 0) return { ...base };
+    return { $and: [base, textFilter] };
   }
   return { ...base, ...(textClauses ? { $or: textClauses } : {}) };
 };
@@ -536,35 +550,79 @@ export async function getDashboardStats(): Promise<AdminResult> {
   }
 }
 
+export interface MemorySearchOptions {
+  /** Caller resolved by the auth middleware (defaults to the ALS caller). */
+  caller?: CallerIdentity;
+  /** True for admins/trusted callers allowed to search cross-user. */
+  isAdmin?: boolean;
+}
+
 /**
  * GET /api/v1/admin/memory-search
- * Public read-only search across memory collections — no auth required.
+ * Authenticated, caller-scoped search across memory collections.
  * Params: ?query=... &collection=episodic|semantic|knowledge|reflections|all &user_id=... &limit=20
+ *
+ * Authorization: an admin/trusted caller may search across users (honoring
+ * `user_id` when supplied, or all users when omitted). A normal caller key is
+ * pinned to its own identity and scope (buildScopeFilter) — any `user_id`
+ * query parameter is ignored. Unauthenticated callers are rejected.
  *
  * Hybrid search: deterministic keyword pass first — literal-substring
  * (known-item) then relevance-ranked $text for episodic/semantic and
  * escaped-token regex elsewhere — then semantic vector augmentation when
  * the embedding model is available.
- * Query + collection are honored with or without user_id. Every hit carries
- * its identity (`id`, `_id`) and, where defined, a `score` (textScore for
- * index-ranked keyword hits, cosine blend for semantic hits; null when
- * neither applies).
+ * Every hit carries its identity (`id`, `_id`) and, where defined, a `score`
+ * (textScore for index-ranked keyword hits, cosine blend for semantic hits;
+ * null when neither applies).
  */
-export async function getMemorySearch(params: AdminQuery = {}): Promise<AdminResult> {
+export async function getMemorySearch(
+  params: AdminQuery = {},
+  options: MemorySearchOptions = {},
+): Promise<AdminResult> {
   try {
     const db = get_database();
     const query = params.query || '';
-    const collection = params.collection || 'all';
-    const user_id = params.user_id || '';
-    const limit = Math.min(parseInt(params.limit || '20'), 100);
+    const requestedCollection = (params.collection || 'all').trim();
+    const caller = options.caller ?? getCaller();
+    const isAdmin = options.isAdmin ?? caller.trusted;
 
-    const cols = collection === 'all' ? [...MEMORY_COLLECTIONS] : [resolveCollection(collection)];
+    let cols: string[];
+    if (requestedCollection.toLowerCase() === 'all') {
+      cols = [...MEMORY_COLLECTIONS];
+    } else {
+      const resolved = resolveCollection(requestedCollection);
+      if (resolved === null) {
+        return reply({ success: false, error: 'Invalid collection' }, 400);
+      }
+      cols = [resolved];
+    }
 
-    // Deterministic keyword pass — honors query + collection regardless of
-    // user_id (this is the contract fix). Text-indexed collections come back
+    const parsedLimit = parseInt(params.limit ?? '20', 10);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(Math.max(parsedLimit, 1), 100)
+      : 20;
+
+    const requestedUserId =
+      typeof params.user_id === 'string' ? params.user_id.trim() : '';
+    let user_id: string;
+    let base: Record<string, any>;
+    if (isAdmin) {
+      user_id = requestedUserId;
+      base = user_id ? { user_id } : {};
+    } else {
+      // Untrusted callers only ever see their own/scope-scoped memories; a
+      // client-supplied user_id is ignored. Fail closed when the caller was
+      // never resolved (safe default) instead of querying a default identity.
+      if (!caller.resolved) {
+        return reply({ success: false, error: 'Unauthorized' }, 401);
+      }
+      user_id = caller.user_id;
+      base = await buildScopeFilter(caller.user_id);
+    }
+
+    // Deterministic keyword pass. Text-indexed collections come back
     // relevance-ranked with a textScore; the rest fall back to the
     // escaped-token regex, recency-ordered.
-    const base: Record<string, any> = user_id ? { user_id } : {};
 
     const keyword: Array<{ key: string; cls: string; pref?: boolean; item: any }> = [];
     for (const col of cols) {
@@ -628,8 +686,19 @@ export async function getMemorySearch(params: AdminQuery = {}): Promise<AdminRes
     if (query && embeddingService.isReady) {
       try {
         const semantic: Array<{ key: string; score: number; item: any }> = [];
+        // For untrusted callers the scope filter is applied via keywordFilter
+        // (buildScopeFilter) with no separate user_id predicate, so shared/
+        // hybrid scopes stay intact without ever widening beyond the scope.
+        const semanticUserId = isAdmin ? user_id : '';
+        const semanticOptions: Record<string, any> = { limit };
+        if (Object.keys(base).length > 0) semanticOptions.keywordFilter = base;
         for (const col of cols) {
-          const hits = await embeddingService.searchSimilar(col, user_id, query, { limit });
+          const hits = await embeddingService.searchSimilar(
+            col,
+            semanticUserId,
+            query,
+            semanticOptions,
+          );
           for (const hit of hits) {
             const key = `${col}:${String(hit._id ?? '')}`;
             if (semantic.some((s) => s.key === key)) continue;
@@ -804,8 +873,7 @@ export async function testLlm(): Promise<AdminResult> {
     console.error('❌ LLM test failed:', error);
     return reply({
       success: false,
-      error: get_error_message(error),
-      stack: get_error_stack(error)
+      error: 'Internal server error'
     }, 500);
   }
 }
@@ -878,8 +946,7 @@ export async function testSemanticFact(): Promise<AdminResult> {
     console.error('❌ Semantic fact test failed:', error);
     return reply({
       success: false,
-      error: get_error_message(error),
-      stack: get_error_stack(error)
+      error: 'Internal server error'
     }, 500);
   }
 }
@@ -920,9 +987,10 @@ export async function getDebugCollections(): Promise<AdminResult> {
     });
 
   } catch (error: any) {
+    console.error('❌ Debug collections failed:', error);
     return reply({
       success: false,
-      error: error.message
+      error: 'Internal server error'
     }, 500);
   }
 }
@@ -948,8 +1016,7 @@ export async function forceProcessBackground(): Promise<AdminResult> {
     console.error('❌ Force processing failed:', error);
     return reply({
       success: false,
-      error: error.message,
-      stack: error.stack
+      error: 'Internal server error'
     }, 500);
   }
 }
@@ -1001,9 +1068,10 @@ export async function getBackgroundStatus(): Promise<AdminResult> {
     });
 
   } catch (error: any) {
+    console.error('❌ Background status failed:', error);
     return reply({
       success: false,
-      error: error.message
+      error: 'Internal server error'
     }, 500);
   }
 }
@@ -1046,8 +1114,7 @@ export async function testExtraction(body: any): Promise<AdminResult> {
     console.error('❌ Extraction test failed:', error);
     return reply({
       success: false,
-      error: error.message,
-      stack: error.stack
+      error: 'Internal server error'
     }, 500);
   }
 }
@@ -1129,7 +1196,7 @@ export async function cleanupDuplicates(body: any): Promise<AdminResult> {
     });
   } catch (error) {
     console.error('Error executing cleanup:', error);
-    return reply({ success: false, error: get_error_message(error) }, 500);
+    return reply({ success: false, error: 'Internal server error' }, 500);
   }
 }
 

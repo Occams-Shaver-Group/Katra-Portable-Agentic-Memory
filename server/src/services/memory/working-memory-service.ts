@@ -149,6 +149,7 @@ export class WorkingMemoryService {
         const memory_item: WorkingMemoryItem = {
             id: item_id,
             session_id,
+            tenant_id,
             content,
             metadata: {
                 created_at: now,
@@ -214,8 +215,9 @@ export class WorkingMemoryService {
                 if (result) {
                     const memory_item = JSON.parse(result) as WorkingMemoryItem;
                     
-                    // Tenant scope check — reject if tenant_id provided and doesn't match
-                    if (tenant_id && memory_item.tenant_id && memory_item.tenant_id !== tenant_id) {
+                    // Tenant scope check — fail closed when tenant_id is supplied:
+                    // legacy items without a persisted tenant_id are denied too.
+                    if (tenant_id && memory_item.tenant_id !== tenant_id) {
                         return null;
                     }
                     
@@ -414,7 +416,7 @@ export class WorkingMemoryService {
         // Retrieve items in parallel for better performance
         const retrieval_promises = session_context.memory_keys
             .slice(0, limit * 2) // Get extra items for filtering
-            .map(key => this.retrieve(key, false));
+            .map(key => this.retrieve(key, false, tenant_id));
         
         const results = await Promise.allSettled(retrieval_promises);
         
@@ -469,25 +471,41 @@ export class WorkingMemoryService {
         const start_time = performance.now();
         let deleted = false;
         
+        let tenantAllowed = true;
         try {
-            // Delete from Redis
+            // Delete from Redis — verify ownership first when tenant-scoped
             const redis = await get_redis_client();
             if (redis) {
                 const redis_key = `${this.REDIS_PREFIX}${item_id}`;
-                const result = await redis.del(redis_key);
-                if (result > 0) deleted = true;
-                this.redis_ops++;
+                if (tenant_id && typeof redis.get === 'function') {
+                    const raw = await redis.get(redis_key);
+                    if (raw) {
+                        try {
+                            const stored = JSON.parse(raw) as WorkingMemoryItem;
+                            if (stored.tenant_id !== tenant_id) tenantAllowed = false;
+                        } catch {
+                            tenantAllowed = false;
+                        }
+                    }
+                }
+                if (tenantAllowed) {
+                    const result = await redis.del(redis_key);
+                    if (result > 0) deleted = true;
+                    this.redis_ops++;
+                }
             }
         } catch (error) {
             console.error('❌ Redis delete failed:', error);
         }
         
         // Delete from MongoDB — scoped by tenant_id when provided
-        const db = get_database();
-        const mongoFilter: any = { id: item_id };
-        if (tenant_id) mongoFilter.tenant_id = tenant_id;
-        const result = await db.collection('working_memory').deleteOne(mongoFilter);
-        if (result.deletedCount > 0) deleted = true;
+        if (tenantAllowed) {
+            const db = get_database();
+            const mongoFilter: any = { id: item_id };
+            if (tenant_id) mongoFilter.tenant_id = tenant_id;
+            const result = await db.collection('working_memory').deleteOne(mongoFilter);
+            if (result.deletedCount > 0) deleted = true;
+        }
         
         this.track_response_time(start_time);
         return deleted;

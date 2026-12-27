@@ -207,7 +207,7 @@ const INVARIANT_ALIASES: Record<string, string> = {
 /** The invariant a dimension name resolves to, or null when it is free. */
 export function immutableInvariantFor(dimension: unknown): string | null {
   const name = typeof dimension === 'string' ? dimension.trim().toLowerCase() : '';
-  return INVARIANT_ALIASES[name] ?? null;
+  return Object.hasOwn(INVARIANT_ALIASES, name) ? INVARIANT_ALIASES[name] : null;
 }
 
 /**
@@ -290,7 +290,10 @@ export async function resolvePersonalityConfig(db: Db, userId: string): Promise<
 
   return {
     user_id: userId,
-    profile: doc.personality || 'balanced',
+    profile:
+      typeof doc.personality === 'string' && Object.hasOwn(PROFILES, doc.personality)
+        ? doc.personality
+        : 'balanced',
     source_weights: (doc.source_weights as Record<string, number>) || {},
     scoring: (doc.scoring as Record<string, unknown>) || {},
     max_context_tokens:
@@ -359,7 +362,8 @@ function deepFreeze<T>(value: T): T {
  * re-pinned to its invariant weight last so no stored value can weaken it.
  */
 export function effectivePersonalityConfig(resolved: ResolvedPersonality): EffectivePersonality {
-  const base = PROFILES[resolved.profile] || PROFILES['balanced'];
+  const profileName = Object.hasOwn(PROFILES, resolved.profile) ? resolved.profile : 'balanced';
+  const base = PROFILES[profileName];
   const overrideWeights = resolved.source_weights || {};
   const overrideScoring = (resolved.scoring || {}) as Record<string, any>;
   const overrideFloors = (overrideScoring.budget_floors || {}) as Record<string, number>;
@@ -380,11 +384,12 @@ export function effectivePersonalityConfig(resolved: ResolvedPersonality): Effec
   scoring.budget_floors = { ...base.budget_floors, ...overrideFloors };
 
   return {
-    profile: resolved.profile,
+    profile: profileName,
     source_weights,
     scoring,
     max_context_tokens:
-      resolved.max_context_tokens ?? (RECOMMENDED_BUDGETS[resolved.profile] || 5000),
+      resolved.max_context_tokens ??
+      (Object.hasOwn(RECOMMENDED_BUDGETS, profileName) ? RECOMMENDED_BUDGETS[profileName] : 5000),
   };
 }
 
@@ -412,7 +417,7 @@ export function sanitizePersonalityPatch(body: unknown): SanitizeResult {
   if (!personality || typeof personality !== 'string') {
     return { ok: false, error: 'personality (profile name) is required' };
   }
-  if (!PROFILES[personality]) {
+  if (!Object.hasOwn(PROFILES, personality)) {
     return {
       ok: false,
       error: `Unknown personality '${personality}'. Valid: ${Object.keys(PROFILES).join(', ')}`,
@@ -493,6 +498,14 @@ export async function updatePersonalityConfig(
   const collection = db.collection(SETTINGS_COLLECTION);
 
   if (!perIdentityPersonalityEnabled()) {
+    // Flag OFF writes the shared legacy global record, so only an admin/
+    // trusted caller may change it. An untrusted client may only ever write
+    // its own per-identity record (flag ON path below).
+    if (!caller.trusted) {
+      throw new PersonalityAccessError(
+        `Caller '${caller.user_id}' may not write the shared legacy personality configuration`,
+      );
+    }
     const now = new Date();
     const update: Record<string, unknown> = {
       key: LEGACY_PERSONALITY_CONFIG_KEY,
@@ -684,7 +697,9 @@ export interface ProposeBoundedDeltaOptions {
 }
 
 function dimensionStep(dimension: string): LearningDimensionRange | null {
-  return LEARNING_BOUNDS.dimension_ranges[dimension] ?? null;
+  return Object.hasOwn(LEARNING_BOUNDS.dimension_ranges, dimension)
+    ? LEARNING_BOUNDS.dimension_ranges[dimension]
+    : null;
 }
 
 /** The value the delta starts from: the stored override, else the profile's. */
@@ -692,9 +707,9 @@ function baseValueFor(resolved: ResolvedPersonality, dimension: string): number 
   const effective = effectivePersonalityConfig(resolved);
   if (dimension === 'max_context_tokens') return Number(effective.max_context_tokens);
   const scoring = effective.scoring as Record<string, unknown>;
-  if (dimension in scoring && typeof scoring[dimension] === 'number') return Number(scoring[dimension]);
+  if (Object.hasOwn(scoring, dimension) && typeof scoring[dimension] === 'number') return Number(scoring[dimension]);
   const weights = effective.source_weights as Record<string, unknown>;
-  if (dimension in weights && typeof weights[dimension] === 'number') return Number(weights[dimension]);
+  if (Object.hasOwn(weights, dimension) && typeof weights[dimension] === 'number') return Number(weights[dimension]);
   return null;
 }
 

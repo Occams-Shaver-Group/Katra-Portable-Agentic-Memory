@@ -34,6 +34,37 @@ function tokenize(text: string): string[] {
 // ── Lightweight YAML frontmatter parser ──────────────────────────
 // Parses the subset of YAML we actually need without a dependency.
 
+function decodeYamlScalar(raw: string): unknown {
+  const value = raw.trim();
+  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+    try {
+      const parsed = JSON.parse(value);
+      if (typeof parsed === 'string') return parsed;
+    } catch { /* fall through to raw strip */ }
+    return value.slice(1, -1);
+  }
+  if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  return value;
+}
+
+/**
+ * Serialize a YAML scalar safely. Strings are always JSON-quoted so newlines,
+ * quotes and YAML metacharacters can never break out of the scalar and inject
+ * extra frontmatter keys/values.
+ */
+function serializeYamlScalar(value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : JSON.stringify(String(value));
+  }
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  return JSON.stringify(String(value));
+}
+
+const VALID_FRONTMATTER_KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
 function parseFrontmatter(raw: string): { metadata: Record<string, unknown>; body: string } {
   const lines = raw.split('\n');
   if (lines[0]?.trim() !== '---') {
@@ -61,7 +92,7 @@ function parseFrontmatter(raw: string): { metadata: Record<string, unknown>; bod
     // Array item
     const arrayMatch = line.match(/^\s+-\s+(.+)/);
     if (arrayMatch && currentKey) {
-      currentArray.push(arrayMatch[1].trim());
+      currentArray.push(String(decodeYamlScalar(arrayMatch[1])));
       continue;
     }
 
@@ -85,7 +116,7 @@ function parseFrontmatter(raw: string): { metadata: Record<string, unknown>; bod
         if (inner.trim() === '') {
           metadata[currentKey] = [];
         } else {
-          metadata[currentKey] = inner.split(',').map(s => s.trim().replace(/^['"]|['"]$/g, ''));
+          metadata[currentKey] = inner.split(',').map(s => String(decodeYamlScalar(s)));
         }
         currentKey = null;
         currentArray = [];
@@ -96,8 +127,8 @@ function parseFrontmatter(raw: string): { metadata: Record<string, unknown>; bod
         metadata[currentKey] = parseFloat(value);
         currentKey = null;
       } else {
-        // String value — strip quotes
-        metadata[currentKey] = value.replace(/^['"]|['"]$/g, '');
+        // String value — decode quoted scalar (JSON double-quoted or single-quoted)
+        metadata[currentKey] = String(decodeYamlScalar(value));
         currentKey = null;
       }
     }
@@ -409,27 +440,23 @@ export class SkillLoaderService {
 
     const { metadata, body } = parseFrontmatter(raw);
 
-    // Apply updates
+    // Apply updates — never allow a crafted key to inject frontmatter lines
     for (const [key, value] of Object.entries(updates)) {
+      if (!VALID_FRONTMATTER_KEY.test(key)) continue;
       metadata[key] = value;
     }
 
-    // Rebuild frontmatter
+    // Rebuild frontmatter with properly quoted/escaped scalar values
     const fmLines: string[] = ['---'];
     for (const [key, value] of Object.entries(metadata)) {
+      if (!VALID_FRONTMATTER_KEY.test(key)) continue;
       if (Array.isArray(value)) {
         fmLines.push(`${key}:`);
         for (const item of value) {
-          fmLines.push(`  - ${item}`);
+          fmLines.push(`  - ${serializeYamlScalar(item)}`);
         }
-      } else if (typeof value === 'boolean') {
-        fmLines.push(`${key}: ${value}`);
-      } else if (typeof value === 'number') {
-        fmLines.push(`${key}: ${value}`);
-      } else if (value instanceof Date) {
-        fmLines.push(`${key}: ${value.toISOString()}`);
       } else {
-        fmLines.push(`${key}: ${String(value)}`);
+        fmLines.push(`${key}: ${serializeYamlScalar(value)}`);
       }
     }
     fmLines.push('---');

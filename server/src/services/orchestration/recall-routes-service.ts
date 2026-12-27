@@ -51,7 +51,7 @@ export function resolveRecallUserId(requested?: unknown): string {
 // Request validation schemas
 const RecallRequestSchema = z.object({
   informationNeed: z.string().min(1, 'Information need is required'),
-  context: z.record(z.any()).optional(),
+  context: z.record(z.string(), z.any()).optional(),
   template: z.string().optional(),
   maxTokens: z.number().positive().optional(),
   includeMetadata: z.boolean().optional(),
@@ -203,7 +203,7 @@ export async function recallMemory(body: any): Promise<RecallRouteResult> {
       return reply({
         success: false,
         error: 'Validation failed',
-        details: validation.error.errors
+        details: validation.error.issues
       }, 400);
     }
 
@@ -281,7 +281,7 @@ export async function sessionRecall(sessionId: string, queryParams: RecallRouteQ
       return reply({
         success: false,
         error: 'Invalid query parameters',
-        details: validation.error.errors
+        details: validation.error.issues
       }, 400);
     }
 
@@ -351,7 +351,7 @@ export async function entityRecall(nodeId: string, queryParams: RecallRouteQuery
       return reply({
         success: false,
         error: 'Invalid query parameters',
-        details: validation.error.errors
+        details: validation.error.issues
       }, 400);
     }
 
@@ -412,7 +412,7 @@ export async function searchRecall(body: any): Promise<RecallRouteResult> {
       return reply({
         success: false,
         error: 'Validation failed',
-        details: validation.error.errors
+        details: validation.error.issues
       }, 400);
     }
 
@@ -486,7 +486,7 @@ export async function timelineRecall(queryParams: RecallRouteQuery = {}): Promis
       return reply({
         success: false,
         error: 'Invalid query parameters',
-        details: validation.error.errors
+        details: validation.error.issues
       }, 400);
     }
 

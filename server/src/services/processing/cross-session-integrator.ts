@@ -43,8 +43,7 @@ class CrossSessionIntegrator {
   async findCrossSessionMemories(context: CrossSessionContext): Promise<CrossSessionResult> {
     console.log('🔄 Cross-session memory search:', {
       userId: context.userId,
-      currentSession: context.currentSessionId.slice(-12),
-      query: context.userQuery.substring(0, 50) + '...'
+      currentSession: context.currentSessionId.slice(-12)
     });
 
     const db = get_database();

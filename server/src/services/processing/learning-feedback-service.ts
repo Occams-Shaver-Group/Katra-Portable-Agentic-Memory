@@ -44,6 +44,7 @@ export interface InteractionOutcome {
 export interface MemoryQualityScore {
     memory_id: string;
     memory_type: 'episodic' | 'semantic' | 'relationship' | 'working';
+    user_id?: string;
     usage_frequency: number;
     relevance_score: number;
     accuracy_score: number;
@@ -177,8 +178,10 @@ export class LearningFeedbackService {
             const used_memories = await this.identify_used_memories(outcome);
             
             for (const memory of used_memories) {
-                const current_score = await this.get_memory_quality_score(memory.id, memory.type);
+                const current_score = await this.get_memory_quality_score(memory.id, memory.type, outcome.user_id);
+                current_score.user_id = outcome.user_id;
                 const updated_score = this.calculate_updated_quality_score(current_score, outcome, memory);
+                updated_score.user_id = outcome.user_id;
                 
                 // Only update if change is significant
                 if (Math.abs(updated_score.composite_quality_score - current_score.composite_quality_score) > this.QUALITY_UPDATE_THRESHOLD) {
@@ -290,7 +293,7 @@ export class LearningFeedbackService {
             console.log(`📚 Found ${quality_memories.length} high-quality memories for consolidation`);
             
             // Step 2: Consolidate related memories into semantic facts
-            const semantic_facts = await this.consolidate_to_semantic_facts(quality_memories);
+            const semantic_facts = await this.consolidate_to_semantic_facts(quality_memories, user_id);
             result.created_semantic_facts = semantic_facts.length;
             
             // Step 3: Strengthen relationship patterns
@@ -418,10 +421,12 @@ export class LearningFeedbackService {
         return used_memories;
     }
 
-    private async get_memory_quality_score(memory_id: string, memory_type: string): Promise<MemoryQualityScore> {
+    private async get_memory_quality_score(memory_id: string, memory_type: string, user_id?: string): Promise<MemoryQualityScore> {
         const db = get_database();
+        const filter: Record<string, unknown> = { memory_id, memory_type };
+        if (user_id) filter.user_id = user_id;
         const existing_score = await db.collection('memory_quality_scores')
-            .findOne({ memory_id, memory_type });
+            .findOne(filter);
             
         if (existing_score) {
             return existing_score as unknown as MemoryQualityScore;
@@ -431,6 +436,7 @@ export class LearningFeedbackService {
         return {
             memory_id,
             memory_type: memory_type as any,
+            ...(user_id ? { user_id } : {}),
             usage_frequency: 1,
             relevance_score: 0.5,
             accuracy_score: 0.5,
@@ -507,8 +513,13 @@ export class LearningFeedbackService {
 
     private async store_memory_quality_score(score: MemoryQualityScore): Promise<void> {
         const db = get_database();
+        const filter: Record<string, unknown> = {
+            memory_id: score.memory_id,
+            memory_type: score.memory_type,
+        };
+        if (score.user_id) filter.user_id = score.user_id;
         await db.collection('memory_quality_scores').replaceOne(
-            { memory_id: score.memory_id, memory_type: score.memory_type },
+            filter,
             score,
             { upsert: true }
         );
@@ -517,7 +528,7 @@ export class LearningFeedbackService {
     private async store_learning_pattern(pattern: LearningPattern): Promise<void> {
         const db = get_database();
         await db.collection('learning_patterns').replaceOne(
-            { pattern_id: pattern.pattern_id },
+            { pattern_id: pattern.pattern_id, user_id: pattern.user_id },
             pattern,
             { upsert: true }
         );
@@ -706,9 +717,9 @@ export class LearningFeedbackService {
     private async get_high_quality_memories(user_id: string): Promise<any[]> {
         const db = get_database();
         
-        // Get memories with high quality scores
+        // Get memories with high quality scores, scoped to this identity
         const quality_scores = await db.collection('memory_quality_scores')
-            .find({ composite_quality_score: { $gte: 0.7 } })
+            .find({ user_id, composite_quality_score: { $gte: 0.7 } })
             .sort({ composite_quality_score: -1 })
             .limit(this.CONSOLIDATION_BATCH_SIZE)
             .toArray();
@@ -716,17 +727,19 @@ export class LearningFeedbackService {
         return quality_scores;
     }
 
-    private async consolidate_to_semantic_facts(memories: any[]): Promise<any[]> {
+    private async consolidate_to_semantic_facts(memories: any[], user_id: string): Promise<any[]> {
         // Simplified consolidation - in production would use LLM analysis
         const semantic_facts = [];
         
         // Group memories by theme/topic and create semantic facts
-        const memory_groups = this.group_memories_by_theme(memories);
+        const scoped_memories = (memories ?? []).filter(m => !m.user_id || m.user_id === user_id);
+        const memory_groups = this.group_memories_by_theme(scoped_memories);
         
         for (const [theme, group_memories] of Object.entries(memory_groups)) {
             if (group_memories.length >= 2) {
                 semantic_facts.push({
                     id: uuidv4(),
+                    user_id,
                     content: `Consolidated knowledge about ${theme}`,
                     content_length: [...`Consolidated knowledge about ${theme}`].length,
                     confidence: group_memories.reduce((sum, m) => sum + m.composite_quality_score, 0) / group_memories.length,
@@ -739,7 +752,9 @@ export class LearningFeedbackService {
         
         if (semantic_facts.length > 0) {
             const db = get_database();
-            await db.collection('semantic_facts').insertMany(semantic_facts);
+            for (const fact of semantic_facts) {
+                await db.collection('semantic_facts').insertOne(fact);
+            }
         }
         
         return semantic_facts;
@@ -831,6 +846,7 @@ export class LearningFeedbackService {
         
         const trends = await db.collection('memory_quality_scores')
             .aggregate([
+                { $match: { user_id } },
                 {
                     $group: {
                         _id: '$memory_type',

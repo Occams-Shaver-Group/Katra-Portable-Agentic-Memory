@@ -32,7 +32,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import dotenv from 'dotenv';
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { zodToJsonSchema } from './utils/zod-json-schema.js';
 import { get_database, is_database_connected } from './database/connection.js';
 import { getAgentIdentityName } from './services/infrastructure/agent-identity.js';
 import { is_redis_healthy } from './database/redis-connection.js';
@@ -185,7 +185,8 @@ import { extractFile } from './services/code-graph/codebase-extractor.js';
 import { CodeGraphSync } from './services/code-graph/code-graph-sync.js';
 import { resolveCrossFileCalls } from './services/code-graph/cross-file-resolver.js';
 import { ManifestStore } from './services/code-graph/manifest-store.js';
-import { ScanCodebaseInput, SyncCodeGraphInput, CodeGraphStatusInput } from './services/code-graph/tool-schemas.js';
+import { ScanCodebaseInput, SyncCodeGraphInput, CodeGraphStatusInput, resolveAllowedCodeGraphRoot } from './services/code-graph/tool-schemas.js';
+import { escape_regex } from './utils/regex-escape.js';
 import type { FileExtraction, FileState } from './services/code-graph/types.js';
 import { createVaultStore, type VaultStore } from './services/vault/store.js';
 import { createCapability } from './services/vault/capability.js';
@@ -493,6 +494,7 @@ const VaultInstagramLoginInput = z.object({
 const AuthEnrollTotpInput = z.object({
   identity: z.string().min(1).describe('Identity to enroll TOTP for (operator may name any identity; others enroll only themselves)'),
   issuer: z.string().optional().describe('otpauth issuer label (default "Katra")'),
+  totp_code: z.string().optional().describe('Current TOTP code (required when re-enrolling an existing TOTP factor)'),
 });
 
 const AuthIssueSessionInput = z.object({
@@ -719,7 +721,7 @@ const tools = [
     name: 'search_by_feeling',
     description: 'Recall memories by AFFECT ALONE — no words, no entity, no keywords. By default the query is your CURRENT affective state, so the question it answers is "what did I know the last time I felt like this?". Returns the memories whose pinned wave signatures resonate with the state, with their resonance score, the state each was pinned under, and a snippet. This is a state-space lookup: it will not find a memory by topic, and a low resonance means nothing similar in feeling was stored — which is information, not failure.',
     inputSchema: zodToJsonSchema(z.object({
-      state: z.union([z.array(z.number()), z.record(z.number())]).optional()
+      state: z.union([z.array(z.number()), z.record(z.string(), z.number())]).optional()
         .describe('optional override: six bands as [delta, theta, alpha_l, alpha_r, beta, gamma] or by name. Omit to use your current state.'),
       k: z.number().int().min(1).max(25).optional().default(5),
       min_resonance: z.number().min(0).max(1).optional()
@@ -1446,34 +1448,58 @@ async function handleTemporalRecall(args: unknown): Promise<TextContent[]> {
   return [{ type: 'text', text: lines.join('\n') }];
 }
 
-async function handleTemporalSearch(args: unknown): Promise<TextContent[]> {
+export async function handleTemporalSearch(args: unknown): Promise<TextContent[]> {
   const input = TemporalSearchInput.parse(args);
   if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
+
+  const query = typeof input.query === 'string' ? input.query.trim() : '';
+  if (query.length === 0) {
+    return [{ type: 'text', text: '⚠️ Search query cannot be empty.' }];
+  }
 
   const db = get_database();
   const scopeFilter = await buildScopeFilter(resolveUserId(input.user_id));
   let results: unknown[] = [];
 
   try {
+    // Compose scope and $text under $and so a hybrid-scope $or is never
+    // overwritten (and is not combined with $text at the top level).
     results = await db.collection('episodic_events')
-      .find({ ...scopeFilter, $text: { $search: input.query } })
+      .find({ $and: [scopeFilter, { $text: { $search: query } }] })
       .sort({ score: { $meta: 'textScore' } })
       .limit(input.limit)
       .toArray();
-  } catch {
-    // Text index unavailable
+  } catch (error: any) {
+    // Only swallow errors caused by an unavailable text index; propagate real
+    // database errors instead of masking them with a regex fallback.
+    const message = error instanceof Error ? error.message : String(error);
+    const textIndexUnavailable =
+      error?.code === 27 ||
+      /text index|\$text|index.*not found|unable to find text index/i.test(message);
+    if (!textIndexUnavailable) {
+      throw error;
+    }
   }
 
   if (results.length === 0) {
-    const regex = new RegExp(input.query.split(/\s+/).join('|'), 'i');
+    const escapedTerms = query
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 20)
+      .map(escape_regex);
+    if (escapedTerms.length === 0) {
+      return [{ type: 'text', text: '⚠️ Search query cannot be empty.' }];
+    }
+    const regex = new RegExp(escapedTerms.join('|'), 'i');
+    // $and keeps the scope predicate intact in hybrid mode (scope may be $or).
     results = await db.collection('episodic_events')
-      .find({ ...scopeFilter, $or: [{ 'content.message': regex }, { event_type: regex }] })
+      .find({ $and: [scopeFilter, { $or: [{ 'content.message': regex }, { event_type: regex }] }] })
       .sort({ timestamp: -1 })
       .limit(input.limit)
       .toArray();
   }
 
-  const lines = [`## Temporal Search: "${input.query}"`, `*${results.length} results*\n`];
+  const lines = [`## Temporal Search: "${query}"`, `*${results.length} results*\n`];
   if (results.length === 0) lines.push('*No matches.*');
   else (results as any[]).forEach(e => {
     lines.push(`- **[${e.timestamp ? new Date(e.timestamp).toISOString() : '?'}]** (${e.event_type || '?'}) ${typeof e.content === 'string' ? e.content : e.content?.message || JSON.stringify(e.content).substring(0, 200)}`);
@@ -1901,7 +1927,7 @@ async function handleListAssets(args: unknown): Promise<TextContent[]> {
 
 export async function handleSearchByFeeling(args: unknown): Promise<TextContent[]> {
   const input = z.object({
-    state: z.union([z.array(z.number()), z.record(z.number())]).optional(),
+    state: z.union([z.array(z.number()), z.record(z.string(), z.number())]).optional(),
     k: z.number().int().min(1).max(25).optional().default(5),
     min_resonance: z.number().min(0).max(1).optional(),
     include_interference: z.boolean().optional().default(false),
@@ -2034,13 +2060,14 @@ export async function handleScanCodebase(args: unknown): Promise<TextContent[]> 
   const input = ScanCodebaseInput.parse(args);
   if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
   const db = get_database();
+  const root = await resolveAllowedCodeGraphRoot(input.root);
 
-  const files = await scanCodebase(input.root, { followSymlinks: input.followSymlinks });
-  const prev = await new ManifestStore(db).loadManifest(input.root);
+  const files = await scanCodebase(root, { followSymlinks: input.followSymlinks });
+  const prev = await new ManifestStore(db).loadManifest(root);
   const changes = classifyChanges(prev, files);
 
   const lines: string[] = [
-    `## Codebase Scan: ${input.root}`,
+    `## Codebase Scan: ${root}`,
     '',
     `**Total files:** ${changes.total}`,
     `**Added:** ${changes.added.length}`,
@@ -2065,10 +2092,11 @@ export async function handleSyncCodeGraph(args: unknown): Promise<TextContent[]>
   try {
     if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
     const db = get_database();
+    const root = await resolveAllowedCodeGraphRoot(input.root);
 
-    const files = await scanCodebase(input.root);
+    const files = await scanCodebase(root);
     const store = new ManifestStore(db);
-    const prev = await store.loadManifest(input.root);
+    const prev = await store.loadManifest(root);
     const changes = classifyChanges(prev, files);
 
     // Extract every added/modified file; one bad file must never abort the
@@ -2084,21 +2112,21 @@ export async function handleSyncCodeGraph(args: unknown): Promise<TextContent[]>
       }
       try {
         const source = await readFile(scanned.absPath, 'utf8');
-        extractions.set(relPath, await extractFile(input.root, relPath, source));
+        extractions.set(relPath, await extractFile(root, relPath, source));
       } catch {
         failures.push(relPath);
       }
     }
 
     const syncEngine = new CodeGraphSync(db);
-    const crossFile = await resolveCrossFileCalls(db, input.root, extractions);
-    const result = await syncEngine.sync(input.root, changes, extractions);
+    const crossFile = await resolveCrossFileCalls(db, root, extractions);
+    const result = await syncEngine.sync(root, changes, extractions);
 
     const state: Record<string, FileState> = {};
     for (const f of files) {
       state[f.relPath] = { mtimeMs: f.mtimeMs, size: f.size, hash: f.hash };
     }
-    await store.saveManifest(input.root, state);
+    await store.saveManifest(root, state);
     await syncEngine.recordSync(result);
 
     const failed = [...new Set([...result.failed, ...failures])].sort();
@@ -2130,9 +2158,10 @@ export async function handleSyncCodeGraph(args: unknown): Promise<TextContent[]>
 export async function handleCodeGraphStatus(args: unknown): Promise<TextContent[]> {
   const input = CodeGraphStatusInput.parse(args);
   if (!is_database_connected()) return [{ type: 'text', text: '⚠️ MongoDB disconnected.' }];
-  const status = await new CodeGraphSync(get_database()).status(input.root);
+  const root = await resolveAllowedCodeGraphRoot(input.root);
+  const status = await new CodeGraphSync(get_database()).status(root);
   const lines = [
-    `## Code Graph Status: ${input.root}`,
+    `## Code Graph Status: ${root}`,
     `**Nodes:** ${status.nodeCount}`,
     `**Edges:** ${status.edgeCount}`,
     `**Last sync:** ${status.lastSyncAt ? new Date(status.lastSyncAt).toISOString() : 'never synced'}`,
@@ -2334,6 +2363,7 @@ export async function handleAuthEnrollTotp(args: unknown): Promise<TextContent[]
     caller,
     identity: input.identity,
     issuer: input.issuer,
+    totpCode: input.totp_code,
   });
   if (!result.enrolled) throw new Error(result.reason ?? 'enrollment failed');
   return [{
@@ -2392,6 +2422,11 @@ async function createMCPServer() {
 }
 
 function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
+  // Explicit per-transport caller resolver: every handler (tools, resources,
+  // prompts) wraps invocation in runWithCaller with this identity so identity
+  // never depends solely on AsyncLocalStorage surviving an async boundary.
+  const resolveHandlerCaller = (): CallerIdentity => (getIdentity ? getIdentity() : getCaller());
+
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -2400,7 +2435,7 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
     // handler. The HTTP layer runs the request inside runWithCaller already;
     // the getIdentity() fallback pins the transport to the identity resolved
     // for its current request even if an async boundary breaks propagation.
-    const caller = getIdentity ? getIdentity() : getCaller();
+    const caller = resolveHandlerCaller();
     return runWithCaller(caller, async () => {
       const { name, arguments: rawArgs } = request.params;
       // SECURITY: pin user_id to the caller-bound identity for all tools.
@@ -2675,6 +2710,7 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
   }));
 
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    return runWithCaller(resolveHandlerCaller(), async () => {
     const uri = request.params.uri as string;
     if (!is_database_connected()) {
       return { contents: [{ uri, mimeType: 'text/plain', text: '⚠️ MongoDB not connected.' }] };
@@ -2683,7 +2719,17 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
     const db = get_database();
     const match = uri.match(/^memory:\/\/([^/]+)\/(.+)$/);
     const type = match ? match[1] : '';
-    const userId = resolveUserId(match ? decodeURIComponent(match[2]) : undefined);
+    let requestedUserId: string | undefined;
+    if (match) {
+      try {
+        requestedUserId = decodeURIComponent(match[2]);
+      } catch {
+        requestedUserId = undefined;
+      }
+    }
+    // resolveUserId pins untrusted callers to the explicitly-resolved handler
+    // identity (cross-identity resource reads are rejected by construction).
+    const userId = resolveUserId(requestedUserId);
     const scopeFilter = await buildScopeFilter(userId);
 
     switch (type) {
@@ -2727,6 +2773,7 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
       default:
         return { contents: [{ uri, mimeType: 'text/plain', text: `Unknown: ${type}. Available: episodic, semantic, temporal, missions, graph` }] };
     }
+    });
   });
 
   // ── Prompts ──────────────────────────────────────────────────
@@ -2779,7 +2826,9 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
   }));
 
   server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    return runWithCaller(resolveHandlerCaller(), async () => {
     const { name, arguments: promptArgs } = request.params;
+    // Explicitly-resolved caller identity pins untrusted prompt expansions.
     const uid = resolveUserId((promptArgs as any)?.user_id);
 
     switch (name) {
@@ -2848,6 +2897,7 @@ function registerHandlers(server: Server, getIdentity?: () => CallerIdentity) {
       default:
         throw new Error(`Unknown prompt: ${name}`);
     }
+    });
   });
 }
 

@@ -116,9 +116,10 @@ const REMEDIATIONS: Remediation[] = [
     scope: 'autonomous',
     condition: async () => {
       const db = get_database();
-      const total = await db.collection('goal_plans').countDocuments({});
+      const total = await db.collection('goal_plans').countDocuments({ userId: USER_ID });
       if (total === 0) return { needed: false, detail: 'no plans' };
       const withRunnable = await db.collection('goal_plans').countDocuments({
+        userId: USER_ID,
         'subtasks.status': { $in: ['pending', 'in_progress'] },
       });
       const exhausted = total - withRunnable;
@@ -130,6 +131,7 @@ const REMEDIATIONS: Remediation[] = [
     remediate: async () => {
       const db = get_database();
       const result = await db.collection('goal_plans').deleteMany({
+        userId: USER_ID,
         'subtasks.status': { $nin: ['pending', 'in_progress'] },
       });
       return {
@@ -150,7 +152,10 @@ const REMEDIATIONS: Remediation[] = [
       // `embedding: {$exists: false}` drags in legacy junk facts the
       // policy deliberately never embeds and keeps this action
       // livelocked at "Embedded 0/20".
-      const missing = await db.collection('semantic_facts').countDocuments(EMBEDDABLE_FACT_FILTER);
+      const missing = await db.collection('semantic_facts').countDocuments({
+        ...EMBEDDABLE_FACT_FILTER,
+        user_id: USER_ID,
+      });
       return { needed: missing > 10, detail: missing + ' embeddable facts missing embeddings' };
     },
     remediate: async () => {
@@ -158,7 +163,7 @@ const REMEDIATIONS: Remediation[] = [
         const { embeddingService } = await import('../infrastructure/embedding-service.js');
         const db = get_database();
         const facts = await db.collection('semantic_facts')
-          .find(EMBEDDABLE_FACT_FILTER)
+          .find({ ...EMBEDDABLE_FACT_FILTER, user_id: USER_ID })
           .sort({ created_at: 1 })
           .limit(20)
           .toArray();
@@ -199,6 +204,7 @@ const REMEDIATIONS: Remediation[] = [
       const db = get_database();
       const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const stale = await db.collection('unresolved_threads').countDocuments({
+        user_id: USER_ID,
         status: 'active',
         created_at: { $lt: cutoff },
       });
@@ -208,7 +214,7 @@ const REMEDIATIONS: Remediation[] = [
       const db = get_database();
       const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const result = await db.collection('unresolved_threads').updateMany(
-        { status: 'active', created_at: { $lt: cutoff } },
+        { user_id: USER_ID, status: 'active', created_at: { $lt: cutoff } },
         { $set: { status: 'dormant', dormant_at: new Date() } }
       );
       return { success: true, summary: 'Closed ' + result.modifiedCount + ' stale threads as dormant' };
@@ -223,11 +229,13 @@ const REMEDIATIONS: Remediation[] = [
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
       // Check total episodic events in window to see if system has been running long enough
       const totalRecent = await db.collection('episodic_events').countDocuments({
+        user_id: USER_ID,
         timestamp: { $gte: twoHoursAgo },
       });
       if (totalRecent < 10) return { needed: false, detail: 'cold start or low activity — insufficient data' };
       // Check for salience-scored executive actions
       const recentScored = await db.collection('episodic_events').countDocuments({
+        user_id: USER_ID,
         event_type: 'executive_action',
         timestamp: { $gte: twoHoursAgo },
       });
@@ -246,6 +254,7 @@ const REMEDIATIONS: Remediation[] = [
       const db = get_database();
       const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
       const recent = await db.collection('episodic_events').countDocuments({
+        user_id: USER_ID,
         event_type: 'executive_action',
         timestamp: { $gte: oneDayAgo },
       });
@@ -263,6 +272,7 @@ const REMEDIATIONS: Remediation[] = [
       const db = get_database();
       const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
       const recent = await db.collection('reflective_journals').countDocuments({
+        user_id: USER_ID,
         period_type: 'daily',
         created_at: { $gte: twoDaysAgo },
       });
@@ -285,9 +295,13 @@ const REMEDIATIONS: Remediation[] = [
       // "auto-fix embedded 0 of 20" false alarm).
       const staleFacts = await db.collection('semantic_facts').countDocuments({
         ...EMBEDDABLE_FACT_FILTER,
+        user_id: USER_ID,
         created_at: { $lt: sixHoursAgo },
       });
-      const missingEmbeddings = await db.collection('semantic_facts').countDocuments(EMBEDDABLE_FACT_FILTER);
+      const missingEmbeddings = await db.collection('semantic_facts').countDocuments({
+        ...EMBEDDABLE_FACT_FILTER,
+        user_id: USER_ID,
+      });
       // Only flag if there are many missing embeddings AND they're old (not just cold-start backlog)
       if (missingEmbeddings < 20) return { needed: false, detail: missingEmbeddings + ' embeddable facts pending embedding (normal)' };
       if (staleFacts > 10) {
@@ -808,6 +822,7 @@ export class AutonomousExecutive {
         const db = get_database();
         // Check if sleep consolidation has run recently
         const lastReflection = await db.collection('reflective_journals').find({
+          user_id: USER_ID,
           period_type: 'daily',
         }).sort({ created_at: -1 }).limit(1).toArray();
 
@@ -883,6 +898,7 @@ export class AutonomousExecutive {
       const db = get_database();
       const oneMonthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const resolvedFact = await db.collection('semantic_facts').findOne({
+        user_id: USER_ID,
         $or: [
           { content: { $regex: entityName, $options: 'i' } },
           { content: { $regex: emotion, $options: 'i' } },

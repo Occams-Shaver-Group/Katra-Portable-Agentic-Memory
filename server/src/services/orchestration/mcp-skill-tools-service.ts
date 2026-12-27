@@ -15,6 +15,7 @@
 
 import { z } from 'zod';
 import { resolveUserId } from '../../kernel/auth/caller-identity.js';
+import { getCaller } from '../../kernel/auth/caller-identity.js';
 import { SkillLoaderService } from '../memory/skill-loader-service.js';
 import { OperationalDistillationService } from '../processing/operational-distillation-service.js';
 import { SkillSynthesisService } from '../processing/skill-synthesis-service.js';
@@ -27,6 +28,22 @@ const skillLoaderService = SkillLoaderService.get_instance();
 const operationalDistillationService = OperationalDistillationService.get_instance();
 const skillSynthesisService = SkillSynthesisService.get_instance();
 const skillRefinementService = SkillRefinementService.get_instance();
+
+/**
+ * Mutating skill tools write shared skill files / confidence state across
+ * identities. They are restricted to a trusted caller (loopback / admin key);
+ * untrusted client keys and the unresolved safe-default caller are refused
+ * before any service call.
+ */
+function requireTrustedSkillCaller(): TextContent[] | null {
+  if (!getCaller().trusted) {
+    return [{
+      type: 'text',
+      text: '⛔ Not authorized: this skill operation requires a trusted caller (operator).',
+    }];
+  }
+  return null;
+}
 
 // ── Katra Skill Library handlers ────────────────────────────────
 
@@ -89,6 +106,8 @@ export async function handleRequestSkill(args: unknown): Promise<TextContent[]> 
     description: z.string(),
     category: z.enum(['operational', 'decision', 'troubleshooting']).optional().default('operational'),
   }).parse(args);
+  const denied = requireTrustedSkillCaller();
+  if (denied) return denied;
   
   const result = await skillSynthesisService.synthesizeFromDescription(input.description, input.category);
   
@@ -265,6 +284,8 @@ export async function handleRecordSkillOutcome(args: unknown): Promise<TextConte
     notes: z.string().optional(),
     task_description: z.string().optional(),
   }).parse(args);
+  const denied = requireTrustedSkillCaller();
+  if (denied) return denied;
   
   // Generate a session ID for this call
   const sessionId = `mcp:${Date.now()}`;
@@ -326,6 +347,8 @@ export async function handleListSkillFeedback(args: unknown): Promise<TextConten
 
 export async function handleRefineSkill(args: unknown): Promise<TextContent[]> {
   const input = z.object({ skill_name: z.string() }).parse(args);
+  const denied = requireTrustedSkillCaller();
+  if (denied) return denied;
   
   const result = await skillRefinementService.refineSkill(input.skill_name);
   

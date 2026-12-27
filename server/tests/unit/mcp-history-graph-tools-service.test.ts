@@ -344,7 +344,7 @@ describe('source assertions — orchestration service owns the five handlers', (
 
   it('leaves the locked handlers in mcp-server.ts', () => {
     expect(mcpServerSource).toMatch(/^async function handleTemporalRecall\(/m);
-    expect(mcpServerSource).toMatch(/^async function handleTemporalSearch\(/m);
+    expect(mcpServerSource).toMatch(/^(?:export )?async function handleTemporalSearch\(/m);
     expect(mcpServerSource).toMatch(/^async function handleGetJournal\(/m);
     expect(mcpServerSource).toMatch(/^async function handleListMissions\(/m);
   });

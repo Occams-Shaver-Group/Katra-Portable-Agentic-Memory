@@ -17,7 +17,7 @@ Approval Flow:
   → executor picks up "approved" task → executes → marks completed
 """
 
-import json, os, time, argparse, sys
+import json, os, time, argparse, sys, math
 from datetime import datetime, timezone
 from urllib.request import urlopen, Request
 from urllib.error import URLError
@@ -50,15 +50,34 @@ PULSE_INTERVAL = 60
 import docker as _docker
 _client = _docker.DockerClient(base_url=os.environ.get(
     "KATRA_DOCKER_SOCKET", "unix:///var/run/docker.sock"))
-MONGO_URI = os.environ.get(
-    "KATRA_MONGO_URI",
-    "mongodb://admin:change-me@localhost:27017/katra?authSource=admin")
+MONGO_URI = os.environ.get("KATRA_MONGO_URI", "").strip()
+
+
+def _js_literal(value) -> str:
+    """Encode a value as a JSON/JS literal safe to embed in mongosh eval."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _js_number(value, default=0) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return json.dumps(default)
+    if not math.isfinite(number):
+        return json.dumps(default)
+    return json.dumps(number)
 
 
 def _mongo_query(js):
+    uri = (MONGO_URI or os.environ.get("KATRA_MONGO_URI", "")).strip()
+    if not uri:
+        raise RuntimeError(
+            "KATRA_MONGO_URI is required (set it in the environment); "
+            "this script refuses to fall back to a bundled credential"
+        )
     mongo = _client.containers.get('katra-mongo')
     exec_id = _client.api.exec_create(mongo.id,
-        ['mongosh', MONGO_URI,
+        ['mongosh', uri,
          '--quiet', '--eval', js])
     return _client.api.exec_start(exec_id['Id']).decode('utf-8', errors='replace')
 
@@ -67,7 +86,7 @@ def discover_task():
     
     js = f'''
 var tasks = db.episodic_events.find({{
-  "metadata.assigned_agent": "{AGENT_ID}",
+  "metadata.assigned_agent": {_js_literal(AGENT_ID)},
   shared_id: "my-team",
   $or: [
     {{"metadata.status": {{$exists: false}}}},
@@ -136,34 +155,40 @@ def execute_task(task):
         return {"status": "completed", "output": f"Investigated entity '{entity}' — {AGENT_ID} is monitoring"}
 
 def store_result(task, result):
+    entity = str(task.get("entity", "unknown"))
+    confidence = task.get("confidence", 0)
+    task_id = str(task.get("id", ""))
+    status = str(result.get("status", ""))
+    agent_literal = _js_literal(AGENT_ID)
+
     content = f"""[{AGENT_ID} AUTONOMOUS EXECUTION]
-Entity: {task['entity']}
-Assigned by: adaptive-heartbeat (confidence: {task['confidence']})
+Entity: {entity}
+Assigned by: adaptive-heartbeat (confidence: {confidence})
 Agent: {AGENT_ID}
 Action: Executed task from shared memory
-Status: {result['status']}
-Output: {result['output']}
+Status: {status}
+Output: {result.get('output', '')}
 Timestamp: {datetime.now(timezone.utc).isoformat()}"""
     
-    is_completed = result['status'] in ('completed', 'investigated')
+    is_completed = status in ('completed', 'investigated')
     
     update_query = f'''
 var r = db.episodic_events.insertOne({{
-  id: "exec-{AGENT_ID}-{int(time.time())}",
-  user_id: "{AGENT_ID}",
+  id: {_js_literal(f"exec-{AGENT_ID}-{int(time.time())}")},
+  user_id: {agent_literal},
   session_id: "autonomous-execution",
   event_type: "task_execution",
-  content: {{ role: "assistant", message: {json.dumps(content)} }},
+  content: {{ role: "assistant", message: {_js_literal(content)} }},
   shared_id: "my-team",
-  metadata: {{ processed: false, source: "{AGENT_ID}", task_type: "autonomous", confidence: {task['confidence']}, executed_at: new Date() }},
+  metadata: {{ processed: false, source: {agent_literal}, task_type: "autonomous", confidence: {_js_number(confidence)}, executed_at: new Date() }},
   timestamp: new Date()
 }});
 
 db.episodic_events.updateOne(
-  {{id: "{task['id']}"}},
+  {{id: {_js_literal(task_id)}}},
   {{$set: {{
-    "metadata.status": "{result['status']}",
-    "metadata.processed_by": "{AGENT_ID}",
+    "metadata.status": {_js_literal(status)},
+    "metadata.processed_by": {agent_literal},
     "metadata.processed_at": new Date()
   }}}}
 );
@@ -172,33 +197,49 @@ db.episodic_events.updateOne(
     if is_completed:
         update_query += f'''
 db.episodic_events.updateOne(
-  {{id: "{task['id']}"}},
+  {{id: {_js_literal(task_id)}}},
   {{$set: {{"metadata.task_status": "completed"}}}}
 );
 '''
 
-    update_query += 'print("Task stored: " + r.insertedId + " (" + statusToStore + ")");'
+    update_query += f'print("Task stored: " + r.insertedId + " (" + {_js_literal(status)} + ")");'
     _mongo_query(update_query)
 
 def _write_bulletin(task, result):
+    entity = str(task.get("entity", "unknown"))
+    status = str(result.get("status", ""))
+    output = str(result.get("output", ""))
     content = f"""[AUTONOMOUS TASK BULLETIN]
 Agent: {AGENT_ID}
-Entity: {task['entity']}
-Confidence: {task['confidence']}
-Status: {result['status']}
-Action: {result['output'][:300]}
+Entity: {entity}
+Confidence: {task.get('confidence', 0)}
+Status: {status}
+Action: {output[:300]}
 Timestamp: {datetime.now(timezone.utc).isoformat()}"""
     
     _mongo_query(f'''
 var r = db.agent_journal_auto.insertOne({{
-  user_id: "{AGENT_ID}",
-  entry: {json.dumps(content)},
+  user_id: {_js_literal(AGENT_ID)},
+  entry: {_js_literal(content)},
   source: "auto",
-  tags: ["autonomous", "task-execution", "{task['entity']}"],
+  tags: {_js_literal(["autonomous", "task-execution", entity])},
   created_at: new Date()
 }});
 print("Bulletin posted: " + r.insertedId);
 ''')
+
+
+def _headless_permission_mode() -> str:
+    """Headless launches never auto-approve memory-derived goals by default.
+
+    ``kolega-code ask`` defaults to auto-approve, so the safe mode must be
+    passed explicitly. Auto-approval requires an explicit operator opt-in.
+    """
+    if os.environ.get("KATRA_AUTONOMOUS_AUTO_APPROVE", "").strip().lower() in {
+        "1", "true", "yes"
+    }:
+        return "auto"
+    return "ask"
 
 
 def _check_all_triggers(entity, output, agent_id):
@@ -302,12 +343,12 @@ def _check_all_triggers(entity, output, agent_id):
                 import subprocess as sp
                 kolega_bin = os.environ.get("KOLEGA_BIN", "kolega-code")
                 goal = f"[AUTONOMOUS ALERT] {t['severity'].upper()}: {t['detail']}. Entity: {entity}. Memory integrity at risk — investigate and take corrective action."
-                sp.Popen([kolega_bin, "ask", "--goal", goal, "--permission-mode", "auto", "--trust-mcp", "--goal-max-turns", "10", "--save"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                sp.Popen([kolega_bin, "ask", "--goal", goal, "--permission-mode", _headless_permission_mode(), "--trust-mcp", "--goal-max-turns", "10", "--save"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
             elif t["severity"] in ("critical",) and t["category"] in ("drive_deficit", "reflection_regret", "anomaly_detected"):
                 import subprocess as sp
                 kolega_bin = os.environ.get("KOLEGA_BIN", "kolega-code")
                 goal = f"[AUTONOMOUS ALERT] {t['severity'].upper()}: {t['detail']}. Entity: {entity}. Trigger: {t['category']}. Investigate and take action."
-                sp.Popen([kolega_bin, "ask", "--goal", goal, "--permission-mode", "auto", "--trust-mcp", "--goal-max-turns", "10", "--save"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                sp.Popen([kolega_bin, "ask", "--goal", goal, "--permission-mode", _headless_permission_mode(), "--trust-mcp", "--goal-max-turns", "10", "--save"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     except Exception:
         pass
 def _trigger_agent(task, result):

@@ -45,7 +45,30 @@ dotenv.config();
 
 const PORT = parseInt(process.env.PORT || '9002');
 const MCP_PORT = parseInt(process.env.MCP_PORT || '3100');
-const HOST = process.env.HOST || '0.0.0.0';
+// Safe loopback default: containers and remote deployments must opt in
+// explicitly with HOST=0.0.0.0 (docker-compose/helm set it through .env).
+const HOST = process.env.HOST || '127.0.0.1';
+
+// Local browser dashboards are served from the API origin itself; an explicit
+// allowlist (KATRA_CORS_ORIGINS, comma-separated) replaces the defaults when
+// set. Never wildcard an authenticated API.
+const LOCAL_CORS_ORIGIN_PATTERNS = [
+  /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i,
+];
+
+function resolveCorsOrigin(origin: string): string | null {
+  if (!origin) return null;
+  const configured = (process.env.KATRA_CORS_ORIGINS ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (configured.length > 0) {
+    return configured.includes(origin) ? origin : null;
+  }
+  return LOCAL_CORS_ORIGIN_PATTERNS.some((pattern) => pattern.test(origin))
+    ? origin
+    : null;
+}
 
 async function main() {
   // Shared boot: MongoDB (+ migrations / index providers), keys, identity,
@@ -77,9 +100,9 @@ async function main() {
   });
 
   app.use('*', cors({
-    origin: '*',
+    origin: (origin) => resolveCorsOrigin(origin),
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-MCP-Auth'],
   }));
 
   // F1: resolve the REST caller from loopback / the presented API key

@@ -24,6 +24,7 @@ import os
 import subprocess
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 
 def _team_agents() -> list[str]:
@@ -39,7 +40,7 @@ def _team_agents() -> list[str]:
 
 
 def _mongo_password() -> str:
-    """MONGO_PASS env → repo .env → legacy default (no hardcoded secrets)."""
+    """MONGO_PASS env → repo .env (no credential default)."""
     env_pass = os.environ.get("MONGO_PASS", "").strip()
     if env_pass:
         return env_pass
@@ -53,7 +54,15 @@ def _mongo_password() -> str:
                         return val
         except OSError:
             continue
-    return "change-me"
+    return ""
+
+
+def _mongo_uri(password: str) -> str:
+    return (
+        "mongodb://admin:"
+        + quote(password, safe="")
+        + "@127.0.0.1:27017/katra?authSource=admin"
+    )
 
 
 AGENTS = _team_agents()
@@ -62,11 +71,17 @@ SKIP_TAGS = {"background-ack", "read-receipt", "auto-reply", "auto-ack",
 
 
 def mongo_query(js: str) -> list:
+    password = _mongo_password()
+    if not password:
+        raise RuntimeError(
+            "MONGO_PASS is not configured (set MONGO_PASS in the environment or repo .env)")
+    # Credentials travel via environment + script via stdin — never argv.
+    env = {**os.environ, "KATRA_MONGO_URI": _mongo_uri(password)}
     out = subprocess.run(
-        ["docker", "exec", "katra-mongo", "mongosh", "--quiet",
-         "-u", "admin", "-p", _mongo_password(), "--authenticationDatabase", "admin",
-         "katra", "--eval", js],
-        capture_output=True, text=True, timeout=120)
+        ["docker", "exec", "-i", "-e", "KATRA_MONGO_URI", "katra-mongo",
+         "sh", "-c",
+         'exec mongosh "$KATRA_MONGO_URI" --quiet --eval "$(cat)"'],
+        input=js, env=env, capture_output=True, text=True, timeout=120)
     if out.returncode != 0:
         raise RuntimeError(out.stderr[-300:])
     raw = out.stdout.strip()
@@ -209,13 +224,9 @@ def main() -> None:
                 "source": "messaging_health.py",
             },
         }
-        subprocess.run(
-            ["docker", "exec", "katra-mongo", "mongosh", "--quiet",
-             "-u", "admin", "-p", "change-me",
-             "--authenticationDatabase", "admin", "katra", "--eval",
-             "print(JSON.stringify(db.episodic_events.insertOne("
-             + json.dumps(doc) + ")));"],
-            capture_output=True, text=True, timeout=60)
+        mongo_query(
+            "print(JSON.stringify(db.episodic_events.insertOne("
+            + json.dumps(doc) + ")));")
         print("\nreport posted to shared memory")
 
 

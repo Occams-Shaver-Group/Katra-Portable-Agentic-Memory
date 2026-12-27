@@ -35,18 +35,24 @@ from datetime import datetime, timezone
 from typing import Optional
 
 # ── Config ──────────────────────────────────────────────────────────
-MONGO_URI = os.environ.get("MONGODB_URI", 
-    "mongodb://admin:katra-local-dev@localhost:27017/katra?authSource=admin")
-API_KEY = os.environ.get("KATRA_API_KEY", "katra-admin-key-2026")
-DB_NAME = "katra"
+# Credentials come from the deployment environment only — no bundled defaults.
+MONGO_URI = os.environ.get("MONGODB_URI", "").strip()
+API_KEY = os.environ.get("KATRA_API_KEY", "").strip()
+DB_NAME = os.environ.get("DATABASE_NAME", "katra")
 MIN_SALIENCE_THRESHOLD = 0.15  # Minimum score to act
 STATE_FILE = os.path.expanduser("~/.katra/salience-agent-state.json")
 EXECUTED_HASHES_FILE = os.path.expanduser("~/.katra/salience-agent-executed.json")
 
 # ── MongoDB Client ──────────────────────────────────────────────────
 def get_db():
+    uri = (MONGO_URI or os.environ.get("MONGODB_URI", "")).strip()
+    if not uri:
+        raise RuntimeError(
+            "MONGODB_URI is required (set it in the environment); "
+            "this script refuses to fall back to a bundled credential"
+        )
     import pymongo
-    client = pymongo.MongoClient(MONGO_URI)
+    client = pymongo.MongoClient(uri)
     return client[DB_NAME]
 
 # ── PROBE: Read the shared consciousness ────────────────────────────
@@ -335,6 +341,14 @@ def main():
     parser.add_argument("--interval", type=int, default=0, help="Run every N seconds (0 = once)")
     args = parser.parse_args()
     
+    if not (MONGO_URI or os.environ.get("MONGODB_URI", "")).strip():
+        print(
+            "salience_agent: MONGODB_URI is required (set it in the environment); "
+            "this script refuses to fall back to a bundled credential",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     print("=" * 55)
     print("  🧠 SALIENCE-DRIVEN AUTONOMOUS AGENT")
     print("  Neural Action Potential Loop")

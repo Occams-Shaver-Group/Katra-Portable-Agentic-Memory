@@ -17,6 +17,7 @@ import { temporalResolver } from './temporal-resolver.js';
 import { get_database } from '../../database/connection.js';
 import { embeddingService } from './embedding-service.js';
 import { assertVaultCollectionAllowed } from '../vault/denylist.js';
+import { getCaller } from '../../kernel/auth/caller-identity.js';
 
 export interface MemoryTrigger {
   type: 'temporal' | 'semantic' | 'episodic' | 'procedural' | 'emotional' | 'factual' | 'entity';
@@ -416,8 +417,12 @@ Respond with a JSON array of memory type names, e.g., ["episodic", "semantic"]`;
     assertVaultCollectionAllowed('episodic_events', 'llm-memory-curator:getRecentSessionContext');
     try {
       const db = get_database();
+      const scopedUserId =
+        typeof userId === 'string' && userId.trim().length > 0
+          ? userId.trim()
+          : getCaller().user_id;
       const events = await db.collection('episodic_events')
-        .find({ session_id: sessionId })
+        .find({ session_id: sessionId, user_id: scopedUserId })
         .sort({ timestamp: -1 })
         .limit(limit)
         .toArray();

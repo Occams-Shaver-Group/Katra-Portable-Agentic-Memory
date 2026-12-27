@@ -347,8 +347,27 @@ describe.skipIf(!mongoAvailable)('F9 auth service — contract criteria 5–11 +
     // Agent-C (owner, untrusted) recovers her own secret via openSecretValue.
     expect(await keyedStore.openSecretValue(AGENT_C, 'agent-c/auth-totp')).toBe(secret1);
 
-    // Re-enroll overwrites with a fresh secret + NEW uri.
-    const uri2 = await enroll(OPERATOR, 'agent-c');
+    // Re-enroll requires proof of the existing second factor, then overwrites
+    // with a fresh secret + NEW uri.
+    const missingProof = await svc.enrollTotp({ caller: OPERATOR, identity: 'agent-c' });
+    expect(missingProof.enrolled).toBe(false);
+    expect(missingProof.reason).toBe('current TOTP code required');
+    const wrongProof = await svc.enrollTotp({
+      caller: OPERATOR,
+      identity: 'agent-c',
+      totpCode: '000000',
+    });
+    expect(wrongProof.enrolled).toBe(false);
+    expect(wrongProof.reason).toBe('invalid TOTP code');
+    expect(await keyedStore.openSecretValue(AGENT_C, 'agent-c/auth-totp')).toBe(secret1);
+
+    const reenroll = await svc.enrollTotp({
+      caller: OPERATOR,
+      identity: 'agent-c',
+      totpCode: totpCode(secret1, { time: BASE_T }),
+    });
+    expect(reenroll.enrolled).toBe(true);
+    const uri2 = reenroll.otpauth_uri!;
     expect(uri2).not.toBe(uri1);
     const secret2 = secretOf(uri2);
     expect(secret2).not.toBe(secret1);

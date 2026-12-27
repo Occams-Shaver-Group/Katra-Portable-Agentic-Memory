@@ -16,7 +16,7 @@ Task Allocation (mirrors brain hemisphere specialization):
   3. EMOTIONAL INTENSITY: which agent feels strongest about it?
 """
 
-import json, os, time, hashlib, argparse
+import json, os, re, time, hashlib, argparse, math
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 from urllib.request import urlopen, Request
@@ -46,15 +46,51 @@ HIGH_THREAD_THRESHOLD = 3
 import docker as _docker
 _client = _docker.DockerClient(base_url=os.environ.get(
     "KATRA_DOCKER_SOCKET", "unix:///var/run/docker.sock"))
-MONGO_URI = os.environ.get(
-    "KATRA_MONGO_URI",
-    "mongodb://admin:change-me@localhost:27017/katra?authSource=admin")
+MONGO_URI = os.environ.get("KATRA_MONGO_URI", "").strip()
+
+
+def _js_literal(value) -> str:
+    """Encode a value as a JSON/JS literal safe to embed in mongosh eval."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _js_number(value, default=0) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return json.dumps(default)
+    if not math.isfinite(number):
+        return json.dumps(default)
+    return json.dumps(number)
+
+
+def _js_regex_literal(value) -> str:
+    """Encode untrusted text as a quoted, regex-escaped JS string literal."""
+    text = str(value)
+    escaped = re.sub(r'([\\.^$|?*+()\[\]{}])', r'\\\1', text)
+    return json.dumps(escaped, ensure_ascii=False)
+
+
+def _validate_entity_name(entity_name) -> str:
+    if not isinstance(entity_name, str) or not entity_name.strip():
+        raise ValueError("entity_name must be a non-empty string")
+    if len(entity_name) > 256:
+        raise ValueError("entity_name is too long")
+    if any(ord(ch) < 32 for ch in entity_name):
+        raise ValueError("entity_name contains control characters")
+    return entity_name
 
 
 def _mongo_query(js):
+    uri = (MONGO_URI or os.environ.get("KATRA_MONGO_URI", "")).strip()
+    if not uri:
+        raise RuntimeError(
+            "KATRA_MONGO_URI is required (set it in the environment); "
+            "this script refuses to fall back to a bundled credential"
+        )
     mongo = _client.containers.get('katra-mongo')
     exec_id = _client.api.exec_create(mongo.id,
-        ['mongosh', MONGO_URI,
+        ['mongosh', uri,
          '--quiet', '--eval', js])
     return _client.api.exec_start(exec_id['Id']).decode('utf-8', errors='replace')
 
@@ -129,13 +165,15 @@ def calculate_cadence(brain):
 # ── Task Allocation Engine ──────────────────────────────────────────
 def determine_agent_affinity(entity_name):
     """Decide which agent should act based on emotional proximity."""
+    entity_name = _validate_entity_name(entity_name)
+    entity_regex = _js_regex_literal(entity_name)
     
     # 1. Reflection edges — strongest signal
     edges_raw = _mongo_query(f'''
 var edges = db.reflection_edges.find({{
   $or: [
-    {{source_entity: {{$regex: "{entity_name}", $options: "i"}}}},
-    {{target_entity: {{$regex: "{entity_name}", $options: "i"}}}}
+    {{source_entity: {{$regex: {entity_regex}, $options: "i"}}}},
+    {{target_entity: {{$regex: {entity_regex}, $options: "i"}}}}
   ]
 }}).toArray();
 var allEdges = db.reflection_edges.find({{}}).toArray();
@@ -145,13 +183,13 @@ print(JSON.stringify({{entity_edges: edges, all_edges: allEdges}}));
     
     # 2. Event mentions per agent
     ev_raw = _mongo_query(f'''
-var agents = {json.dumps(AGENT_IDS)};
+var agents = {_js_literal(AGENT_IDS)};
 var counts = {{}};
 agents.forEach(function(a) {{
   counts[a] = db.episodic_events.countDocuments({{
     user_id: a,
     $or: [
-      {{"content.message": {{$regex: "{entity_name}", $options: "i"}}}}
+      {{"content.message": {{$regex: {entity_regex}, $options: "i"}}}}
     ]
   }});
 }});
@@ -259,16 +297,16 @@ def _write_heartbeat_run(brain, interval, rationale, status="HEARTBEAT_OK", enti
     _mongo_query(f'''
 db.heartbeat_runs.insertOne({{
   started_at: new Date(),
-  status: "{status}",
-  interval: {interval},
-  tasks_due: {json.dumps([entity] if entity else [])},
-  assigned_agent: {json.dumps(assigned) if assigned else "null"},
-  confidence: {json.dumps(confidence) if confidence is not None else "null"},
-  salience: {brain.get("top_salience", 0)},
-  emotion: "{brain.get('dominant_emotion', 'none')}",
-  events_last_hour: {brain.get("events_last_hour", 0)},
-  unresolved_count: {brain.get("unresolved_count", 0)},
-  rationale: {json.dumps(rationale)}
+  status: {_js_literal(status)},
+  interval: {_js_number(interval)},
+  tasks_due: {_js_literal([entity] if entity else [])},
+  assigned_agent: {_js_literal(assigned) if assigned else "null"},
+  confidence: {_js_number(confidence) if confidence is not None else "null"},
+  salience: {_js_number(brain.get("top_salience", 0))},
+  emotion: {_js_literal(brain.get('dominant_emotion', 'none'))},
+  events_last_hour: {_js_number(brain.get("events_last_hour", 0))},
+  unresolved_count: {_js_number(brain.get("unresolved_count", 0))},
+  rationale: {_js_literal(rationale)}
 }});
 
 db.heartbeat_config.updateOne(
@@ -318,6 +356,8 @@ def run_pulse(dry_run=False):
         return {"status": "HEARTBEAT_OK", "interval": interval, "brain": brain}
     
     # Skip entities with recently completed or pending tasks (avoid re-allocation loop)
+    top_entity = _validate_entity_name(top['entity'])
+    top_entity_regex = _js_regex_literal(top_entity)
     recent_done = _mongo_query(f'''
 var cutoff = new Date(Date.now() - {interval * 1000});
 var count = db.episodic_events.countDocuments({{
@@ -325,7 +365,7 @@ var count = db.episodic_events.countDocuments({{
   "metadata.status": {{$in: ["completed", "pending_approval"]}},
   timestamp: {{$gte: cutoff}},
   $or: [
-    {{"content.message": {{$regex: "{top['entity']}", $options: "i"}}}}
+    {{"content.message": {{$regex: {top_entity_regex}, $options: "i"}}}}
   ]
 }});
 // Also check legacy task_status field
@@ -334,7 +374,7 @@ var legacy = db.episodic_events.countDocuments({{
   "metadata.task_status": {{$in: ["completed", "pending_approval"]}},
   timestamp: {{$gte: cutoff}},
   $or: [
-    {{"content.message": {{$regex: "{top['entity']}", $options: "i"}}}}
+    {{"content.message": {{$regex: {top_entity_regex}, $options: "i"}}}}
   ]
 }});
 print(count + legacy);
@@ -382,13 +422,13 @@ Cadence: {interval}s ({interval/60:.0f}m) — {rationale}"""
 
         _mongo_query(f'''
 var r = db.episodic_events.insertOne({{
-  id: "heartbeat-{ahash}",
+  id: {_js_literal(f"heartbeat-{ahash}")},
   user_id: "adaptive-heartbeat",
   session_id: "autonomous-loop",
   event_type: "heartbeat_action",
-  content: {{ role: "assistant", message: {json.dumps(content)} }},
+  content: {{ role: "assistant", message: {_js_literal(content)} }},
   shared_id: "my-team",
-  metadata: {{ processed: false, source: "adaptive-heartbeat", salience_score: {top['score']}, assigned_agent: "{assigned}", status: "{result['status']}", confidence: {affinity['confidence']}, interval: {interval}, created_at: new Date() }},
+  metadata: {{ processed: false, source: "adaptive-heartbeat", salience_score: {_js_number(top['score'])}, assigned_agent: {_js_literal(assigned)}, status: {_js_literal(result['status'])}, confidence: {_js_number(affinity['confidence'])}, interval: {int(interval)}, created_at: new Date() }},
   timestamp: new Date()
 }});
 print(r.insertedId);
@@ -427,10 +467,10 @@ Pulse time: {datetime.now(timezone.utc).isoformat()}"""
     
     _mongo_query(f'''
 var r = db.agent_journal_auto.insertOne({{
-  user_id: "{assigned}",
-  entry: {json.dumps(content)},
+  user_id: {_js_literal(assigned)},
+  entry: {_js_literal(content)},
   source: "auto",
-  tags: ["heartbeat", "task-allocation", "{entity}"],
+  tags: {_js_literal(["heartbeat", "task-allocation", str(entity)])},
   created_at: new Date()
 }});
 ''')

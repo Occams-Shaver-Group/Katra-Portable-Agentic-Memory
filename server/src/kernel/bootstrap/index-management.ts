@@ -418,7 +418,14 @@ export class IndexManager {
   }
 
   /**
-   * Clean up all existing indexes except _id_ and recreate them safely
+   * Reconcile declared indexes against what exists on each collection.
+   *
+   * Safe by construction: valid declared indexes (including unique/security
+   * indexes such as the auth_sessions TOTP replay guard) are left untouched;
+   * only an index that actually conflicts with a declared definition (same
+   * name but wrong shape, or the same key spec under another name) is dropped,
+   * and the replacement is created immediately afterwards. Unrelated/extra
+   * indexes are never dropped.
    */
   async cleanupAndRecreateIndexes(): Promise<{
     cleaned_collections: string[];
@@ -436,17 +443,13 @@ export class IndexManager {
     for (const [collectionName, indexDefinitions] of Object.entries(MEMORY_SYSTEM_INDEXES)) {
       try {
         const collection = this.db.collection(collectionName);
-        
-        // Clean existing indexes
-        await this.cleanCollectionIndexes(collection, collectionName);
-        result.cleaned_collections.push(collectionName);
-        
-        // Create new indexes
-        const createdIndexes = await this.createCollectionIndexes(
+
+        const createdIndexes = await this.reconcileCollectionIndexes(
           collection,
           collectionName,
           indexDefinitions
         );
+        result.cleaned_collections.push(collectionName);
         result.created_indexes[collectionName] = createdIndexes;
 
       } catch (error) {
@@ -463,79 +466,109 @@ export class IndexManager {
     return result;
   }
 
-  /**
-   * Clean all indexes except _id_ from a collection
-   */
-  private async cleanCollectionIndexes(collection: Collection, collectionName: string): Promise<void> {
-    try {
-      const existingIndexes = await collection.indexes();
-      
-      for (const index of existingIndexes) {
-        if (index.name !== '_id_') {
-          try {
-            await collection.dropIndex(index.name!);
-            console.log(`🗑️ Dropped index ${index.name} from ${collectionName}`);
-          } catch (dropError) {
-            // Ignore "index not found" errors
-            if (!(dropError instanceof Error && dropError.message.includes('index not found'))) {
-              console.warn(`⚠️ Failed to drop index ${index.name} from ${collectionName}:`, dropError);
-            }
-          }
-        }
-      }
-    } catch (error) {
-      // Collection might not exist yet, which is fine: createIndex
-      // auto-creates the namespace (MongoDB 4.2+), so createCollectionIndexes
-      // below will build the indexes on a brand-new collection. Detect
-      // NamespaceNotFound by the error code (26) AND by both message
-      // variants the driver has produced — "ns does not exist" (MongoDB
-      // 7.x shells) and "ns not found" (older wording). Matching only the
-      // legacy wording made this catch silently re-throw, aborting index
-      // creation for every not-yet-existing collection (notably the vault
-      // auth_sessions replay-guard index on pre-existing deployments).
-      const isNamespaceMissing =
-        (typeof error === 'object' &&
-          error !== null &&
-          (error as { code?: unknown }).code === 26) ||
-        (error instanceof Error &&
-          (error.message.includes('ns not found') ||
-            error.message.includes('ns does not exist')));
-      if (!isNamespaceMissing) {
-        throw error;
-      }
-    }
+  /** Detect the "collection/namespace does not exist yet" error shapes. */
+  private isNamespaceMissingError(error: unknown): boolean {
+    return (
+      (typeof error === 'object' &&
+        error !== null &&
+        (error as { code?: unknown }).code === 26) ||
+      (error instanceof Error &&
+        (error.message.includes('ns not found') ||
+          error.message.includes('ns does not exist')))
+    );
+  }
+
+  /** True for the driver's IndexNotFound error. */
+  private isIndexNotFoundError(error: unknown): boolean {
+    return (
+      (typeof error === 'object' &&
+        error !== null &&
+        (error as { code?: unknown }).code === 27) ||
+      (error instanceof Error && error.message.includes('index not found'))
+    );
   }
 
   /**
-   * Create indexes for a collection with error handling
+   * Bring one collection's indexes in line with its declarations without
+   * touching valid existing indexes. Returns the declared index names that are
+   * in place after the pass.
    */
-  private async createCollectionIndexes(
+  private async reconcileCollectionIndexes(
     collection: Collection,
     collectionName: string,
     indexDefinitions: IndexDefinition[]
   ): Promise<string[]> {
-    const createdIndexes: string[] = [];
+    let existingIndexes: any[] = [];
+    try {
+      existingIndexes = await collection.indexes();
+    } catch (error) {
+      if (!this.isNamespaceMissingError(error)) {
+        throw error;
+      }
+      existingIndexes = [];
+    }
 
+    const ensured: string[] = [];
     for (const indexDef of indexDefinitions) {
+      const indexName = indexDef.options.name;
+      const existingNamed = existingIndexes.find(index => index?.name === indexName);
+
+      // Structural check: a matching declared unique index (name + unique +
+      // key) is left untouched — no drop/recreate window.
+      if (existingNamed && indexSatisfiesDefinition(existingNamed, indexDef)) {
+        ensured.push(indexName);
+        continue;
+      }
+
+      // Only drop indexes that conflict with this declaration.
+      if (existingNamed && existingNamed.name && existingNamed.name !== '_id_') {
+        try {
+          await collection.dropIndex(existingNamed.name);
+          console.log(`🛠️ Dropped conflicting index ${existingNamed.name} from ${collectionName} for replacement`);
+        } catch (dropError) {
+          if (!this.isIndexNotFoundError(dropError)) {
+            console.error(`❌ Failed to drop conflicting index ${existingNamed.name} on ${collectionName}:`, dropError);
+            continue;
+          }
+        }
+      }
+
+      // MongoDB refuses to build two indexes with the same key spec under a
+      // different name; drop only that conflicting-key index if present.
+      const keyConflict = existingIndexes.find(
+        index =>
+          index?.name &&
+          index.name !== '_id_' &&
+          index.name !== indexName &&
+          sameIndexKey(index.key, indexDef.keys)
+      );
+      if (keyConflict) {
+        try {
+          await collection.dropIndex(keyConflict.name);
+          console.log(`🛠️ Dropped conflicting-key index ${keyConflict.name} from ${collectionName} for ${indexName}`);
+        } catch (dropError) {
+          if (!this.isIndexNotFoundError(dropError)) {
+            console.error(`❌ Failed to drop conflicting-key index ${keyConflict.name} on ${collectionName}:`, dropError);
+            continue;
+          }
+        }
+      }
+
       try {
         await collection.createIndex(indexDef.keys, indexDef.options);
-        createdIndexes.push(indexDef.options.name);
-        console.log(`✅ Created index ${indexDef.options.name} on ${collectionName}`);
-        
+        ensured.push(indexName);
+        console.log(`✅ Created index ${indexName} on ${collectionName}`);
+
         // Small delay to prevent overwhelming MongoDB
         await new Promise(resolve => setTimeout(resolve, 100));
-        
       } catch (createError) {
         const errorMsg = createError instanceof Error ? createError.message : 'Unknown error';
-        
-        // Log but continue with other indexes
-        console.error(`❌ Failed to create index ${indexDef.options.name} on ${collectionName}:`, errorMsg);
-        
+        console.error(`❌ Failed to create index ${indexName} on ${collectionName}:`, errorMsg);
         // Don't throw - we want to continue creating other indexes
       }
     }
 
-    return createdIndexes;
+    return ensured;
   }
 
   /**

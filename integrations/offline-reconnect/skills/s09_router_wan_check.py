@@ -19,6 +19,10 @@ WAN_DOWN_PATTERNS = [r"wan.*?(down|disconnected|offline)",
                      r"disconnected"]
 
 
+def _curl_config_quote(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
 @skill("s09_router_wan_check",
        when="wifi to router OK (gateway reachable) but internet still down",
        effect="GET router admin page; reachability always, WAN state when creds present",
@@ -30,10 +34,18 @@ def run(ctx: Ctx) -> dict:
         return ctx.result("skipped", evidence="no router admin_url in config")
     cmd = ["curl", "-sk", "--max-time", "10"]
     has_creds = bool(rt.get("admin_user"))
+    stdin = None
     if has_creds:
-        cmd += ["-u", "%s:%s" % (rt["admin_user"], rt.get("admin_pass", ""))]
+        user = str(rt.get("admin_user", ""))
+        password = str(rt.get("admin_pass", ""))
+        if any(c in (user + password) for c in "\r\n"):
+            return ctx.result("failed",
+                              evidence="router admin credentials contain invalid control characters")
+        cred = _curl_config_quote("%s:%s" % (user, password))
+        stdin = 'user = "%s"\n' % cred
+        cmd += ["--config", "-"]
     cmd += [url]
-    r = ctx.run(cmd, timeout=15)
+    r = ctx.run(cmd, timeout=15, stdin=stdin)
     if r["rc"] != 0:
         return ctx.result("failed",
                           evidence="router admin page unreachable (router down?)")

@@ -7,7 +7,7 @@
 // Registered only when COGNITIVE_CONTROL_ENABLED != off.
 // Part of the no-publish branch feat/cognitive-control-local.
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { zodToJsonSchema } from '../../utils/zod-json-schema.js';
 import { randomUUID } from 'node:crypto';
 import type { TextContent } from '@modelcontextprotocol/sdk/types.js';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
@@ -78,6 +78,49 @@ const ledgerEntrySchema = z.object({
   independence_requirement: z.boolean().optional(),
 });
 
+const FORBIDDEN_OPERATION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function findForbiddenOperationKey(value: unknown, depth = 0): string | null {
+  if (depth > 32) return 'depth_limit';
+  if (!value || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findForbiddenOperationKey(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return 'prototype';
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (FORBIDDEN_OPERATION_KEYS.has(key)) return key;
+    const found = findForbiddenOperationKey((value as Record<string, unknown>)[key], depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+const stateOperationSchema = z.object({
+  op: z.enum(['add', 'replace', 'remove', 'link', 'unlink', 'supersede']),
+  path: z.string().min(1).regex(/^\//),
+  value: z.unknown().optional(),
+  from: z.string().optional(),
+}).strict().superRefine((op, ctx) => {
+  const forbiddenPath = op.path
+    .split('/')
+    .filter(Boolean)
+    .find(segment => FORBIDDEN_OPERATION_KEYS.has(segment));
+  if (forbiddenPath) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['path'], message: `forbidden path segment: ${forbiddenPath}` });
+  }
+  for (const [field, value] of [['value', op.value], ['from', op.from]] as const) {
+    const forbidden = findForbiddenOperationKey(value);
+    if (forbidden) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: `forbidden key: ${forbidden}` });
+    }
+  }
+});
+
 const submitStateDeltaInput = z.object({
   mission_id: z.string(),
   base_mission_version: z.number().int().positive(),
@@ -85,7 +128,7 @@ const submitStateDeltaInput = z.object({
     .string()
     .min(1)
     .describe(`One of: ${DELTA_TYPES.join(', ')}`),
-  operations: z.array(z.record(z.string(), z.unknown())).default([]),
+  operations: z.array(stateOperationSchema).default([]),
   ledger_entries: z.array(ledgerEntrySchema).optional(),
   rationale: z.string().min(1),
   confidence: z.number().min(0).max(1).default(0.5),
@@ -579,7 +622,9 @@ export async function handleCognitiveTool(
       if (denied) return denied;
       if (input.entry_id) {
         const entry = await services.ledger.getEntry(input.entry_id);
-        if (!entry) return text(`❌ Ledger entry not found: ${input.entry_id}`);
+        if (!entry || entry.mission_id !== input.mission_id) {
+          return text(`❌ Ledger entry not found: ${input.entry_id}`);
+        }
         return text(`\`\`\`json\n${JSON.stringify(entry, null, 2)}\n\`\`\``);
       }
       // Only pass filter keys the caller actually supplied: sending them
@@ -713,7 +758,7 @@ async function handleSchedulerTool(name: string, args: unknown, caller: CallerId
     case 'get_cognitive_queue': {
       const input = queueInput.parse(args);
       if (input.mission_id && !(await canView(input.mission_id))) return text(`❌ Not authorized for mission ${input.mission_id}.`);
-      const queue = await scheduler.listQueue(input.mission_id);
+      const queue = await scheduler.listQueue(input.mission_id, caller);
       if (queue.length === 0) return text('Queue empty — no shadow work items.');
       return text(queue.map(w => `- [${w.status}/${w.trigger}] ${w.work_item_id} ${w.mode}: ${w.description.slice(0, 120)} · cost=${w.features.cognitive_cost} (${w.features.cost_basis})`).join('\n'));
     }

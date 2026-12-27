@@ -72,6 +72,18 @@ function beliefUpdatedAt(doc: any): number {
   return Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
 }
 
+/** Remove user belief content (user_id/entity/proposition) from a log/error string. */
+function redactBeliefContent(message: string, doc: any): string {
+  let out = String(message);
+  for (const value of [doc?.user_id, doc?.entity_name, doc?.proposition]) {
+    if (value === undefined || value === null) continue;
+    const text = String(value);
+    if (text.length === 0) continue;
+    out = out.split(text).join('[redacted]');
+  }
+  return out;
+}
+
 function docIdString(id: unknown): string {
   if (id === undefined || id === null) return '';
   if (typeof id === 'string') return id;
@@ -264,7 +276,9 @@ export async function dedupeAgentBeliefs(
     }
     result.groups_scanned = groups.size;
 
+    let groupNumber = 0;
     for (const group of groups.values()) {
+      groupNumber += 1;
       if (group.length < 2) continue;
 
       result.duplicate_groups += 1;
@@ -282,7 +296,7 @@ export async function dedupeAgentBeliefs(
       }
       if (loserIds.length === 0) continue;
 
-      const key = beliefGroupKey(winner);
+      const groupLabel = `group #${groupNumber}`;
       try {
         const deletion = await collection.deleteMany({ _id: { $in: loserIds } });
         const deleted =
@@ -290,13 +304,16 @@ export async function dedupeAgentBeliefs(
         result.documents_removed += deleted;
         result.groups_touched += 1;
         emit(
-          `🧠 agent_beliefs dedupe: kept the highest-confidence row of ${key} ` +
+          `🧠 agent_beliefs dedupe: kept the highest-confidence row of ${groupLabel} ` +
             `(confidence ${beliefConfidence(winner)}) and removed ${deleted} duplicate document(s)`,
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        result.errors.push(`group ${key}: ${message}`);
-        emit(`❌ agent_beliefs dedupe: could not collapse ${key}: ${message}`);
+        const message = redactBeliefContent(
+          error instanceof Error ? error.message : String(error),
+          winner,
+        );
+        result.errors.push(`${groupLabel}: ${message}`);
+        emit(`❌ agent_beliefs dedupe: could not collapse ${groupLabel}: ${message}`);
       }
     }
 

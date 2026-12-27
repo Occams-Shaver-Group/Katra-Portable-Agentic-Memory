@@ -8,7 +8,7 @@
 // document, then verified line-count == delete-count.
 
 import { MongoClient } from 'mongodb';
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { createWriteStream, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createGzip } from 'node:zlib';
 import { once } from 'node:events';
@@ -18,7 +18,11 @@ const APPLY = process.argv.includes('--apply');
 const URI = process.env.MONGODB_URI || 'mongodb://localhost:27017';
 const DB = process.env.DATABASE_NAME || 'katra';
 const EXPORT_DIR = process.env.EXPORT_DIR || '/app/exports';
-mkdirSync(EXPORT_DIR, { recursive: true });
+const exportDirExisted = existsSync(EXPORT_DIR);
+mkdirSync(EXPORT_DIR, { recursive: true, mode: 0o700 });
+if (!exportDirExisted) {
+  try { chmodSync(EXPORT_DIR, 0o700); } catch { /* best effort */ }
+}
 const OUT = join(EXPORT_DIR, `episodic-merged-${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl.gz`);
 
 // ── must match server/src/services/memory/proposition-key.ts ────────────────
@@ -101,7 +105,8 @@ if (!APPLY) {
 
 // ── export, then merge + delete ─────────────────────────────────────────────
 const gz = createGzip({ level: 6 });
-const out = createWriteStream(OUT);
+const out = createWriteStream(OUT, { mode: 0o600 });
+out.on('open', () => { try { chmodSync(OUT, 0o600); } catch { /* best effort */ } });
 gz.pipe(out);
 gz.on('error', e => { console.error('gzip error', e); process.exit(1); });
 out.on('error', e => { console.error('export write error', e); process.exit(1); });

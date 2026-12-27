@@ -159,7 +159,9 @@ export async function resolveSharedId(provided_shared_id?: string): Promise<stri
 
   switch (scope.mode) {
     case 'shared':
-      return provided_shared_id || scope.shared_id;
+      // Shared mode is a configured communal scope: a caller-supplied
+      // shared_id must never redirect writes to another shared bucket.
+      return scope.shared_id;
     case 'hybrid':
       return provided_shared_id || scope.shared_id;
     case 'personal':

@@ -77,9 +77,6 @@ const hasAdminKey = (c: { req: { header: (name: string) => string | undefined } 
 
 const send = (c: Context, result: AdminResult) => c.json(result.body, result.status as any);
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : 'Unknown error';
-
 type ParsedBody = { ok: true; body: any } | { ok: false; error: unknown };
 
 async function readJsonBody(c: Context): Promise<ParsedBody> {
@@ -97,11 +94,12 @@ export const create_admin_routes = (): Hono => {
   // middleware state (no open-access fallback even in dev mode). Rejects tenant
   // keys in multi-tenant deployments because only the master admin key matches.
   router.use('*', async (c, next) => {
-    // Dashboard stats, memory search, pub-sub bus, and the static personality
-    // registry — no auth required (read-only, dashboard-facing).
+    // Dashboard stats, pub-sub bus, and the static personality registry — no
+    // auth required (read-only, dashboard-facing). Memory search is NOT here:
+    // it reads memory content and requires an authenticated, caller-scoped
+    // request (see the memory-search branch below).
     const readOnlyPaths = [
       '/admin/dashboard-stats', '/api/v1/admin/dashboard-stats',
-      '/admin/memory-search', '/api/v1/admin/memory-search',
       '/admin/pubsub/presence', '/api/v1/admin/pubsub/presence',
       '/admin/pubsub/topics', '/api/v1/admin/pubsub/topics',
       '/admin/pubsub/muted', '/api/v1/admin/pubsub/muted',
@@ -110,6 +108,21 @@ export const create_admin_routes = (): Hono => {
     ];
     if (readOnlyPaths.includes(c.req.path)) {
       return next();
+    }
+
+    // Memory search requires authentication, but not necessarily the admin
+    // key: a normal resolved caller key may search its own/scope-scoped
+    // memories (enforced in getMemorySearch). The admin key may search
+    // cross-user. An unresolved caller is rejected fail-closed.
+    if (
+      (c.req.path === '/admin/memory-search' || c.req.path === '/api/v1/admin/memory-search')
+      && c.req.method === 'GET'
+    ) {
+      if (hasAdminKey(c) || getCaller().resolved === true) {
+        return next();
+      }
+      console.warn(`Admin auth rejected: ${c.req.method} ${c.req.path}`);
+      return c.json({ error: 'Unauthorized', message: 'API key required' }, 401);
     }
 
     // ITER-2: the personality endpoints left this allowlist. A resolved caller
@@ -172,11 +185,15 @@ export const create_admin_routes = (): Hono => {
 
   /**
    * GET /api/v1/admin/memory-search
-   * Public read-only search across memory collections — no auth required.
+   * Authenticated, caller-scoped search across memory collections.
    * Params: ?query=... &collection=episodic|semantic|knowledge|reflections|all &user_id=... &limit=20
+   * Admin/trusted callers may search cross-user; normal caller keys are
+   * pinned to their own identity/scope.
    */
   router.get('/memory-search', async (c) => {
-    return send(c, await getMemorySearch(c.req.query()));
+    const caller = getCaller();
+    const isAdmin = hasAdminKey(c) || caller.trusted;
+    return send(c, await getMemorySearch(c.req.query(), { caller, isAdmin }));
   });
 
   /**
@@ -242,11 +259,7 @@ export const create_admin_routes = (): Hono => {
     const parsed = await readJsonBody(c);
     if (!parsed.ok) {
       console.error('❌ Extraction test failed:', parsed.error);
-      return c.json({
-        success: false,
-        error: (parsed.error as any).message,
-        stack: (parsed.error as any).stack
-      }, 500);
+      return c.json({ success: false, error: 'Internal server error' }, 500);
     }
     return send(c, await testExtraction(parsed.body));
   });
@@ -277,7 +290,7 @@ export const create_admin_routes = (): Hono => {
     const parsed = await readJsonBody(c);
     if (!parsed.ok) {
       console.error('Error executing cleanup:', parsed.error);
-      return c.json({ success: false, error: errorMessage(parsed.error) }, 500);
+      return c.json({ success: false, error: 'Internal server error' }, 500);
     }
     return send(c, await cleanupDuplicates(parsed.body));
   });
@@ -315,7 +328,7 @@ export const create_admin_routes = (): Hono => {
     const parsed = await readJsonBody(c);
     if (!parsed.ok) {
       console.error('❌ Batch entity resolution failed:', parsed.error);
-      return c.json({ success: false, error: errorMessage(parsed.error) }, 500);
+      return c.json({ success: false, error: 'Internal server error' }, 500);
     }
     return send(c, await resolveEntities());
   });
@@ -347,7 +360,8 @@ export const create_admin_routes = (): Hono => {
   router.post('/trigger-reflection', async (c) => {
     const parsed = await readJsonBody(c);
     if (!parsed.ok) {
-      return c.json({ success: false, error: (parsed.error as any).message }, 500);
+      console.error('❌ Reflection trigger failed:', parsed.error);
+      return c.json({ success: false, error: 'Internal server error' }, 500);
     }
     return send(c, await triggerReflection(parsed.body));
   });
@@ -376,7 +390,8 @@ export const create_admin_routes = (): Hono => {
   router.put('/memory-scope', async (c) => {
     const parsed = await readJsonBody(c);
     if (!parsed.ok) {
-      return c.json({ success: false, error: errorMessage(parsed.error) }, 500);
+      console.error('❌ Memory scope update failed:', parsed.error);
+      return c.json({ success: false, error: 'Internal server error' }, 500);
     }
     return send(c, await putMemoryScope(parsed.body));
   });
@@ -398,7 +413,8 @@ export const create_admin_routes = (): Hono => {
   router.put('/llm-config', async (c) => {
     const parsed = await readJsonBody(c);
     if (!parsed.ok) {
-      return c.json({ success: false, error: errorMessage(parsed.error) }, 500);
+      console.error('❌ LLM config update failed:', parsed.error);
+      return c.json({ success: false, error: 'Internal server error' }, 500);
     }
     return send(c, await putLlmConfig(parsed.body));
   });

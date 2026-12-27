@@ -155,7 +155,7 @@ class TestProfileRebuild(unittest.TestCase):
     def test_rebuild_and_connect(self):
         ctx = FakeCtx(config_with_routers(), responses={
             "nmcli connection delete HomeWiFi-prof": ok(),
-            "nmcli connection add type wifi con-name HomeWiFi-prof ifname wlp3s0 ssid HomeWiFi wifi-security.key-mgmt wpa-psk wifi-security.psk sekret": ok(),
+            "nmcli connection add type wifi con-name HomeWiFi-prof ifname wlp3s0 ssid HomeWiFi wifi-security.key-mgmt wpa-psk wifi-sec.psk-flags 0": ok(),
             "nmcli connection up HomeWiFi-prof": ok()})
         r = run_skill("s07_profile_rebuild", ctx)
         self.assertEqual(r["status"], "ok")
@@ -187,28 +187,28 @@ class TestScanSurvey(unittest.TestCase):
 class TestRouterWanCheck(unittest.TestCase):
     def test_wan_down(self):
         ctx = FakeCtx(config_with_routers(), responses={
-            "curl -sk --max-time 10 -u admin:pw http://192.0.2.1/":
+            "curl -sk --max-time 10 --config - http://192.0.2.1/":
                 ok("<html>WAN Status: down</html>")})
         r = run_skill("s09_router_wan_check", ctx)
         self.assertEqual(r["data"]["wan"], "down")
 
     def test_wan_up(self):
         ctx = FakeCtx(config_with_routers(), responses={
-            "curl -sk --max-time 10 -u admin:pw http://192.0.2.1/":
+            "curl -sk --max-time 10 --config - http://192.0.2.1/":
                 ok("<html>Internet: connected</html>")})
         r = run_skill("s09_router_wan_check", ctx)
         self.assertEqual(r["data"]["wan"], "up")
 
     def test_wan_unknown_when_page_reveals_nothing(self):
         ctx = FakeCtx(config_with_routers(), responses={
-            "curl -sk --max-time 10 -u admin:pw http://192.0.2.1/":
+            "curl -sk --max-time 10 --config - http://192.0.2.1/":
                 ok("<html><title>Quick Setup</title><input name=ssid></html>")})
         r = run_skill("s09_router_wan_check", ctx)
         self.assertEqual(r["data"]["wan"], "unknown")
 
     def test_router_unreachable(self):
         ctx = FakeCtx(config_with_routers(), responses={
-            "curl -sk --max-time 10 -u admin:pw http://192.0.2.1/": fail()})
+            "curl -sk --max-time 10 --config - http://192.0.2.1/": fail()})
         r = run_skill("s09_router_wan_check", ctx)
         self.assertEqual(r["status"], "failed")
 

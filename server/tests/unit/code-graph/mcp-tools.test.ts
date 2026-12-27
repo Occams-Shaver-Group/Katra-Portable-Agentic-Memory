@@ -57,16 +57,41 @@ try {
 // ── Schema tests ───────────────────────────────────────────────────
 
 describe('code-graph MCP tool input schemas', () => {
+  const withAllowedRoots = <T,>(roots: string, fn: () => T): T => {
+    const previous = process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS;
+    process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS = roots;
+    try {
+      return fn();
+    } finally {
+      if (previous === undefined) delete process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS;
+      else process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS = previous;
+    }
+  };
+
   it('accepts a valid root', () => {
-    expect(ScanCodebaseInput.parse({ root: '/tmp/some/dir' })).toEqual({ root: '/tmp/some/dir' });
-    expect(SyncCodeGraphInput.parse({ root: '/' })).toEqual({ root: '/' });
-    expect(CodeGraphStatusInput.parse({ root: 'rel/path' })).toEqual({ root: 'rel/path' });
+    withAllowedRoots('/repos', () => {
+      expect(ScanCodebaseInput.parse({ root: '/repos/some/dir' })).toEqual({ root: '/repos/some/dir' });
+      expect(SyncCodeGraphInput.parse({ root: '/repos' })).toEqual({ root: '/repos' });
+      expect(CodeGraphStatusInput.parse({ root: 'rel/path' })).toEqual({ root: 'rel/path' });
+    });
+  });
+
+  it('rejects roots outside the allowed workspace root and traversal', () => {
+    withAllowedRoots('/repos', () => {
+      expect(() => ScanCodebaseInput.parse({ root: '/etc' })).toThrow();
+      expect(() => SyncCodeGraphInput.parse({ root: '/' })).toThrow();
+      expect(() => CodeGraphStatusInput.parse({ root: '/repos/../etc' })).toThrow();
+      expect(() => ScanCodebaseInput.parse({ root: '../etc' })).toThrow();
+      expect(() => ScanCodebaseInput.parse({ root: '/tmp/some/dir' })).toThrow();
+    });
   });
 
   it('accepts an optional followSymlinks boolean', () => {
-    expect(ScanCodebaseInput.parse({ root: '/x', followSymlinks: true })).toEqual({ root: '/x', followSymlinks: true });
-    expect(ScanCodebaseInput.parse({ root: '/x', followSymlinks: false })).toEqual({ root: '/x', followSymlinks: false });
-    expect(ScanCodebaseInput.parse({ root: '/x' })).toEqual({ root: '/x' });
+    withAllowedRoots('/repos', () => {
+      expect(ScanCodebaseInput.parse({ root: '/repos/x', followSymlinks: true })).toEqual({ root: '/repos/x', followSymlinks: true });
+      expect(ScanCodebaseInput.parse({ root: '/repos/x', followSymlinks: false })).toEqual({ root: '/repos/x', followSymlinks: false });
+      expect(ScanCodebaseInput.parse({ root: '/repos/x' })).toEqual({ root: '/repos/x' });
+    });
   });
 
   it('rejects an empty root', () => {
@@ -82,7 +107,9 @@ describe('code-graph MCP tool input schemas', () => {
   });
 
   it('rejects a non-boolean followSymlinks', () => {
-    expect(() => ScanCodebaseInput.parse({ root: '/x', followSymlinks: 'yes' })).toThrow();
+    withAllowedRoots('/repos', () => {
+      expect(() => ScanCodebaseInput.parse({ root: '/repos/x', followSymlinks: 'yes' })).toThrow();
+    });
   });
 });
 
@@ -150,20 +177,22 @@ describe('mcp-server wiring for the code-graph tools', () => {
 // ── Direct handler tests: disconnected guard (runs everywhere) ────
 
 describe('code-graph MCP handlers — disconnected guard', () => {
+  const disconnectedRoot = '/repos/irrelevant';
+
   it('scan_codebase returns a disconnected warning without a DB', async () => {
-    const content = await handleScanCodebase({ root: '/tmp/irrelevant' });
+    const content = await handleScanCodebase({ root: disconnectedRoot });
     expect(content).toHaveLength(1);
     expect(content[0]).toEqual({ type: 'text', text: '⚠️ MongoDB disconnected.' });
   });
 
   it('sync_code_graph returns a disconnected warning without a DB', async () => {
-    const content = await handleSyncCodeGraph({ root: '/tmp/irrelevant' });
+    const content = await handleSyncCodeGraph({ root: disconnectedRoot });
     expect(content).toHaveLength(1);
     expect(content[0]).toEqual({ type: 'text', text: '⚠️ MongoDB disconnected.' });
   });
 
   it('code_graph_status returns a disconnected warning without a DB', async () => {
-    const content = await handleCodeGraphStatus({ root: '/tmp/irrelevant' });
+    const content = await handleCodeGraphStatus({ root: disconnectedRoot });
     expect(content).toHaveLength(1);
     expect(content[0]).toEqual({ type: 'text', text: '⚠️ MongoDB disconnected.' });
   });
@@ -172,13 +201,19 @@ describe('code-graph MCP handlers — disconnected guard', () => {
 // ── Direct handler tests: full flow (MongoDB required) ────────────
 
 describe.skipIf(!mongoAvailable)('code-graph MCP handlers — connected flow', () => {
+  let previousAllowedRoots: string | undefined;
+
   beforeAll(async () => {
+    previousAllowedRoots = process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS;
+    process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS = tmpdir();
     if (!process.env.MONGODB_URI) process.env.MONGODB_URI = MONGO_URI;
     const db = await connect_to_mongodb();
     expect(db).not.toBeNull();
   });
 
   afterAll(async () => {
+    if (previousAllowedRoots === undefined) delete process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS;
+    else process.env.KATRA_CODE_GRAPH_ALLOWED_ROOTS = previousAllowedRoots;
     await close_connection();
   });
 

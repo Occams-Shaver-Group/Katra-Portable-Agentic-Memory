@@ -62,7 +62,7 @@
  * and never a `shared_id` (the row is a personal kind).
  */
 import type { Db } from 'mongodb';
-import type { CallerIdentity } from '../../utils/caller-identity.js';
+import { getCaller, SAFE_DEFAULT_CALLER, type CallerIdentity } from '../../utils/caller-identity.js';
 import { resolveWriteScope, stripSharedId } from '../memory/write-scope-policy.js';
 import {
   COGNITIVE_TEAM_COLLECTIONS,
@@ -904,14 +904,26 @@ export async function listPortfolios(
   return { portfolios, refusals };
 }
 
-/** One stored portfolio by id, verified. */
-export async function getPortfolio(db: Db, portfolioId: string): Promise<Record<string, unknown> | null> {
+/** One stored portfolio by id, verified and authorized to the caller/owner. */
+export async function getPortfolio(
+  db: Db,
+  portfolioId: string,
+  caller?: CallerIdentity,
+): Promise<Record<string, unknown> | null> {
   const target = nonEmpty(portfolioId);
   if (!target) return null;
+  const ambient = getCaller();
+  const effectiveCaller = caller ?? (ambient !== SAFE_DEFAULT_CALLER ? ambient : undefined);
   const row = (await db
     .collection(COGNITIVE_TEAM_COLLECTIONS.cognitivePortfolios)
     .findOne({ portfolio_id: target }, { projection: { _id: 0 } })) as Record<string, unknown> | null;
   if (!row) return null;
+  if (effectiveCaller && !effectiveCaller.trusted && row.user_id !== effectiveCaller.user_id) {
+    throw new CognitiveAllocationError(
+      `Caller '${effectiveCaller.user_id}' may not read the cognitive portfolio '${target}'`,
+      'forbidden',
+    );
+  }
   const integrity = verifyPortfolio(row);
   if (!integrity.ok) throw new CognitiveAllocationError(integrity.reason, integrity.code!);
   return row;

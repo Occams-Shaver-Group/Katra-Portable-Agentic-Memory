@@ -1295,21 +1295,18 @@ describe('creative baton — reads are caller- and scope-aware', () => {
 
   it('does not let an untrusted caller run another identity’s cycle', async () => {
     await seedScenario(db);
-    const result = await runImaginationCycle(db.asDb(), {
-      userId: OPERATOR_USER,
-      missionId: SCENARIO_MISSION,
-      actorId: OTHER_USER,
-      caller: OTHER,
-    });
-    // The service attributes the cycle to the identity it was asked for; the
-    // TOOL layer is what refuses a cross-identity call (proved in the security
-    // suite). What matters here is that the cycle's rows are the named
-    // identity's and that nothing was shared.
-    expect(result.status).toBe('ran');
-    expect(cyclesOwnedBy(OPERATOR_USER)).toBe(1);
+    await expect(
+      runImaginationCycle(db.asDb(), {
+        userId: OPERATOR_USER,
+        missionId: SCENARIO_MISSION,
+        actorId: OTHER_USER,
+        caller: OTHER,
+      }),
+    ).rejects.toThrow(/may not run an imagination cycle/);
+    // Nothing ran: no cycle row and no baton were written for either identity.
+    expect(cyclesOwnedBy(OPERATOR_USER)).toBe(0);
     expect(cyclesOwnedBy(OTHER_USER)).toBe(0);
-    expect(batons()[0].user_id).toBe(OPERATOR_USER);
-    expect(batons()[0].shared_id).toBeUndefined();
+    expect(batons()).toHaveLength(0);
   });
 
   function cyclesOwnedBy(userId: string): number {

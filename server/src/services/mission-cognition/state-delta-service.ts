@@ -125,13 +125,22 @@ export function applyDeltaToState(state: MissionState, delta: StateDelta, now?: 
         // complete criterion in the op (id and non-empty description); the
         // guard refuses anything less, so a partial op still cannot slip
         // through as a no-op.
-        const raw = op0?.value as { description?: unknown; status?: unknown } | undefined;
+        const raw = op0?.value as { description?: unknown; status?: unknown; evidence_refs?: unknown } | undefined;
         if (raw && typeof raw.description === 'string' && raw.description.trim().length > 0) {
-          (next.success_criteria ??= []).push({
+          const rawStatus = raw.status === undefined ? 'unmet' : raw.status;
+          if (typeof rawStatus !== 'string' || !['unmet', 'partial', 'met', 'waived'].includes(rawStatus)) {
+            break;
+          }
+          const rawRefs = Array.isArray(raw.evidence_refs)
+            ? raw.evidence_refs.filter((ref): ref is string => typeof ref === 'string' && ref.trim().length > 0)
+            : undefined;
+          const entry: Record<string, unknown> = {
             id,
             description: raw.description.trim(),
-            status: (typeof raw.status === 'string' ? raw.status : 'unmet'),
-          } as never);
+            status: rawStatus,
+          };
+          if (rawRefs && rawRefs.length > 0) entry.evidence_refs = rawRefs;
+          (next.success_criteria ??= []).push(entry as never);
         }
       }
       break;
@@ -349,7 +358,7 @@ export function assertTargetsResolve(state: MissionState, draft: StateDeltaDraft
       // version as a no-op.
       const additionRaw = draft.operations[0] as { value?: unknown } | undefined;
       const addition = (additionRaw?.value && typeof additionRaw.value === 'object')
-        ? additionRaw.value as { description?: unknown }
+        ? additionRaw.value as { description?: unknown; status?: unknown; evidence_refs?: unknown }
         : undefined;
       const isAddition =
         typeof addition?.description === 'string' && addition.description.trim().length > 0;
@@ -358,6 +367,30 @@ export function assertTargetsResolve(state: MissionState, draft: StateDeltaDraft
           `${draft.delta_type} targets unknown success criterion id "${segment}" and carries no complete ` +
             `criterion to add; known: ${(state.success_criteria ?? []).map(c => c.id).join(', ') || '(none)'}. ` +
             'Adding one requires operations[0].value.description.',
+        );
+      }
+      const addStatus = addition!.status === undefined ? 'unmet' : addition!.status;
+      if (typeof addStatus !== 'string' || !CRITERION_STATUSES.includes(addStatus)) {
+        throw new Error(
+          `SUCCESS_CRITERION_UPDATED addition status ${JSON.stringify(addStatus)} is not a criterion status; ` +
+            `allowed: ${CRITERION_STATUSES.join('|')}`,
+        );
+      }
+      const refsSupplied = Object.prototype.hasOwnProperty.call(addition, 'evidence_refs');
+      const addRefs = addition!.evidence_refs;
+      const hasAddRefs = Array.isArray(addRefs) &&
+        addRefs.length > 0 &&
+        addRefs.every((r: unknown) => typeof r === 'string' && r.trim().length > 0);
+      if (refsSupplied && !hasAddRefs) {
+        throw new Error(
+          'SUCCESS_CRITERION_UPDATED was given addition evidence_refs that are empty, not an array, or not non-empty ' +
+            'strings; omit the key when there is no evidence to name so the absence stays visible',
+        );
+      }
+      if (addStatus === 'met' && !hasAddRefs) {
+        throw new Error(
+          'adding a success criterion with status "met" requires at least one evidence_refs entry; ' +
+            'a met criterion with nothing to check cannot be told apart from an unevaluated one',
         );
       }
       return;
@@ -609,10 +642,25 @@ export class StateDeltaService {
     });
     if (!check.valid) throw new Error(`state delta invalid: ${check.errors.join('; ')}`);
 
-    // Rule 3: deduplicate by idempotency key.
-    const existing = await this.deltas().findOne({ idempotency_key: draft.idempotency_key });
+    // Rule 3: deduplicate by idempotency key, scoped to this mission. A key
+    // reused in another mission must never disclose that mission's delta.
+    const scopedIdemKey = `m:${createHash('sha256').update(`${draft.mission_id}\0${draft.idempotency_key}`).digest('hex')}`;
+    const existing = await this.deltas().findOne({
+      mission_id: draft.mission_id,
+      idempotency_key: { $in: [draft.idempotency_key, scopedIdemKey] },
+    });
     if (existing) {
       return { ...existing, status: existing.status === 'accepted' ? 'accepted' : existing.status, _id: undefined } as StateDelta;
+    }
+    // `idempotency_key` also carries a global unique index. If another mission
+    // already holds this literal key, store this mission's delta under its
+    // mission-scoped key so both missions can keep their own idempotency.
+    const keyTakenElsewhere = await this.deltas().findOne({
+      mission_id: { $ne: draft.mission_id },
+      idempotency_key: draft.idempotency_key,
+    });
+    if (keyTakenElsewhere) {
+      deltaDraft.idempotency_key = scopedIdemKey;
     }
 
     const current = await this.missions.getMissionState(draft.mission_id);

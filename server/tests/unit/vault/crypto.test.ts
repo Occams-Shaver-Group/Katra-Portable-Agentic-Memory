@@ -262,3 +262,85 @@ describe('low-level primitives', () => {
     expectVaultError(() => unwrapDek(wrapped, deriveScopeKek(generateMasterKey(), SCOPE)));
   });
 });
+
+describe('GCM parameter pinning (authTagLength, IV and tag lengths)', () => {
+  it('emits a 12-byte IV and a 16-byte authentication tag', () => {
+    const parts = encryptValue(SECRET, generateDek());
+    expect(Buffer.from(parts.iv, 'base64')).toHaveLength(12);
+    expect(Buffer.from(parts.tag, 'base64')).toHaveLength(16);
+  });
+
+  it('encryptValue rejects a non-32-byte key', () => {
+    expectVaultError(() => encryptValue(SECRET, Buffer.alloc(16)));
+    expectVaultError(() => encryptValue(SECRET, Buffer.alloc(0)));
+  });
+
+  it.each([
+    ['truncated to 15 bytes', 15],
+    ['truncated to 12 bytes', 12],
+    ['empty', 0],
+  ])('decryptValue rejects an auth tag %s', (_label, length) => {
+    const dek = generateDek();
+    const parts = encryptValue(SECRET, dek);
+    const badTag = Buffer.from(parts.tag, 'base64').subarray(0, length);
+    expectVaultError(() =>
+      decryptValue({ ...parts, tag: badTag.toString('base64') }, dek),
+    );
+  });
+
+  it('decryptValue rejects an authentication tag longer than 16 bytes', () => {
+    const dek = generateDek();
+    const parts = encryptValue(SECRET, dek);
+    const extended = Buffer.concat([Buffer.from(parts.tag, 'base64'), Buffer.from([0])]);
+    expectVaultError(() =>
+      decryptValue({ ...parts, tag: extended.toString('base64') }, dek),
+    );
+  });
+
+  it.each([
+    ['11 bytes', 11],
+    ['13 bytes', 13],
+    ['16 bytes', 16],
+    ['empty', 0],
+  ])('decryptValue rejects an IV of %s', (_label, length) => {
+    const dek = generateDek();
+    const parts = encryptValue(SECRET, dek);
+    const badIv = Buffer.alloc(length, 7);
+    expectVaultError(() =>
+      decryptValue({ ...parts, iv: badIv.toString('base64') }, dek),
+    );
+  });
+
+  it('openSecret rejects envelopes with a truncated tag or wrong IV length', () => {
+    const env = sealSecret(SECRET, SCOPE, MK);
+    const shortTag = Buffer.from(env.tag, 'base64').subarray(0, 12);
+    expectVaultError(() =>
+      openSecret({ ...env, tag: shortTag.toString('base64') }, SCOPE, MK),
+    );
+    expectVaultError(() =>
+      openSecret({ ...env, iv: Buffer.alloc(16, 1).toString('base64') }, SCOPE, MK),
+    );
+    const shortDekTag = Buffer.from(env.dek_tag, 'base64').subarray(0, 8);
+    expectVaultError(() =>
+      openSecret({ ...env, dek_tag: shortDekTag.toString('base64') }, SCOPE, MK),
+    );
+  });
+
+  it('unwrapDek rejects wrapped DEKs with malformed tag or IV lengths', () => {
+    const dek = generateDek();
+    const kek = deriveScopeKek(MK, SCOPE);
+    const wrapped = wrapDek(dek, kek);
+    expectVaultError(() =>
+      unwrapDek(
+        { ...wrapped, dek_tag: Buffer.alloc(15, 2).toString('base64') },
+        kek,
+      ),
+    );
+    expectVaultError(() =>
+      unwrapDek(
+        { ...wrapped, dek_iv: Buffer.alloc(16, 2).toString('base64') },
+        kek,
+      ),
+    );
+  });
+});

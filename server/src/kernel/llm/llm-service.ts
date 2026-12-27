@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import OpenAI from 'openai';
 import { CAPABILITY_CARD } from './capability-card.js';
 import { get_database } from '../auth/db-provider.js';
@@ -140,16 +141,137 @@ export function validateBaseUrl(rawUrl: string): void {
   }
 }
 
+// ── At-rest protection for the persisted LLM provider API key ──────────────
+//
+// The provider key is never written to MongoDB in plaintext. When a server
+// secret is configured (prefer KATRA_LLM_CONFIG_ENCRYPTION_KEY, else the vault
+// master key KATRA_VAULT_MASTER_KEY), the key is sealed with AES-256-GCM under
+// a domain-separated SHA-256 derivation of that secret. Without a secret the
+// key is kept in process memory only (configure_llm still applies it live) and
+// restarts resolve the provider key from the provider's env var.
+const LLM_CONFIG_KEY_ENV_NAMES = [
+  'KATRA_LLM_CONFIG_ENCRYPTION_KEY',
+  'KATRA_VAULT_MASTER_KEY',
+  'KATRA_CONFIG_ENCRYPTION_KEY',
+];
+
+interface EncryptedLlmApiKey {
+  alg: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+function get_llm_config_encryption_key(): Buffer | null {
+  for (const name of LLM_CONFIG_KEY_ENV_NAMES) {
+    const raw = process.env[name];
+    if (typeof raw !== 'string' || raw.trim().length === 0) continue;
+    const secret = raw.trim();
+    const material = /^[0-9a-f]{64}$/i.test(secret)
+      ? Buffer.from(secret, 'hex')
+      : Buffer.from(secret, 'utf8');
+    return createHash('sha256')
+      .update('katra:llm_config:api_key:v1:')
+      .update(material)
+      .digest();
+  }
+  return null;
+}
+
+function encrypt_llm_api_key(apiKey: string, key: Buffer): EncryptedLlmApiKey {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(apiKey, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    alg: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  };
+}
+
+function decrypt_llm_api_key(enc: unknown, key: Buffer): string | null {
+  try {
+    if (
+      !enc ||
+      typeof enc !== 'object' ||
+      (enc as any).alg !== 'aes-256-gcm' ||
+      typeof (enc as any).iv !== 'string' ||
+      typeof (enc as any).tag !== 'string' ||
+      typeof (enc as any).ciphertext !== 'string'
+    ) {
+      return null;
+    }
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      key,
+      Buffer.from((enc as any).iv, 'base64'),
+    );
+    decipher.setAuthTag(Buffer.from((enc as any).tag, 'base64'));
+    return Buffer.concat([
+      decipher.update(Buffer.from((enc as any).ciphertext, 'base64')),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve a provider key from env (used when the DB stores no usable key). */
+function provider_env_api_key(provider: string): string {
+  const p = String(provider ?? '').trim().toLowerCase();
+  switch (p) {
+    case 'deepseek':
+      return process.env.DEEPSEEK_API_KEY || '';
+    case 'ollama':
+      return process.env.OLLAMA_API_KEY || '';
+    case 'moonshot':
+      return process.env.MOONSHOT_API_KEY || '';
+    case 'openai':
+      return process.env.OPENAI_API_KEY || '';
+    default:
+      if (!/^[a-z0-9_-]+$/.test(p)) return '';
+      return process.env[`LLM_PROVIDER_${p.toUpperCase()}_API_KEY`] || '';
+  }
+}
+
 /**
  * Read LLM config from MongoDB system_settings.
  * Returns null if not configured (caller falls back to env vars).
+ * Transparently decrypts an at-rest encrypted key; legacy plaintext records
+ * still read (and are re-encrypted on the next save).
  */
 export async function get_llm_config_from_db(): Promise<LLMConfig | null> {
   try {
     const db = await get_db();
     const doc = await db.collection('system_settings').findOne({ key: 'llm_config' });
-    if (doc?.value) {
-      return doc.value as LLMConfig;
+    const value = doc?.value;
+    if (value && typeof value === 'object') {
+      const provider = typeof value.provider === 'string' ? value.provider : '';
+      const base_url = typeof value.base_url === 'string' ? value.base_url : '';
+      const model = typeof value.model === 'string' ? value.model : '';
+      let api_key = typeof value.api_key === 'string' ? value.api_key : '';
+
+      if (!api_key && value.api_key_enc) {
+        const key = get_llm_config_encryption_key();
+        if (!key) {
+          console.warn('⚠️ Stored LLM API key is encrypted but no decryption key is configured');
+        } else {
+          const decrypted = decrypt_llm_api_key(value.api_key_enc, key);
+          if (decrypted !== null) {
+            api_key = decrypted;
+          } else {
+            console.warn('⚠️ Stored LLM API key could not be decrypted (check the configured encryption key)');
+          }
+        }
+      }
+
+      if (!api_key && provider) {
+        api_key = provider_env_api_key(provider);
+      }
+
+      return { provider, api_key, base_url, model };
     }
   } catch { /* DB not ready yet */ }
   return null;
@@ -157,12 +279,33 @@ export async function get_llm_config_from_db(): Promise<LLMConfig | null> {
 
 /**
  * Persist LLM config to MongoDB system_settings.
+ * The provider API key is encrypted at rest when a server secret is available;
+ * it is never stored in plaintext. Without a secret the key is kept in memory
+ * only (live configure_llm still works) and restart resolution falls back to
+ * the provider env var.
  */
 export async function save_llm_config_to_db(config: LLMConfig): Promise<void> {
   const db = await get_db();
+  const apiKey = typeof config.api_key === 'string' ? config.api_key : '';
+  const value: Record<string, unknown> = {
+    provider: config.provider,
+    base_url: config.base_url,
+    model: config.model,
+  };
+  if (apiKey.length > 0) {
+    const key = get_llm_config_encryption_key();
+    if (key) {
+      value.api_key_enc = encrypt_llm_api_key(apiKey, key);
+      value.api_key_storage = 'aes-256-gcm';
+    } else {
+      console.warn(
+        '⚠️ LLM API key not persisted: configure KATRA_LLM_CONFIG_ENCRYPTION_KEY or KATRA_VAULT_MASTER_KEY, or set the provider API key in env for restarts',
+      );
+    }
+  }
   await db.collection('system_settings').updateOne(
     { key: 'llm_config' },
-    { $set: { key: 'llm_config', value: config, updated_at: new Date() } },
+    { $set: { key: 'llm_config', value, updated_at: new Date() } },
     { upsert: true },
   );
 }
@@ -295,7 +438,8 @@ export class LLMService {
    */
   async reconfigure_from_db(): Promise<boolean> {
     const config = await get_llm_config_from_db();
-    if (!config || !config.api_key) return false;
+    if (!config) return false;
+    if (!config.api_key && config.provider !== 'ollama') return false;
 
     try {
       return this.apply_config(config);

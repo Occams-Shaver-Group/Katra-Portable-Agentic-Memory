@@ -157,7 +157,7 @@ export class TimeBlockSummarizer {
       });
 
       generated++;
-      console.log(`✅ Summarised ${blockKey}: ${summary?.substring(0, 80)}...`);
+      console.log(`✅ Summarised ${blockKey} (${summary?.length ?? 0} chars)`);
     }
 
     console.log(`📦 Done: ${generated} generated, ${skipped} skipped, ${processed} total`);

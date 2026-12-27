@@ -53,35 +53,45 @@ class TestFwSnapshot(_RootCase):
 
 
 class TestFwRestore(_RootCase):
+    def _make_snapshot(self, td):
+        snap = os.path.join(td, "fw-backup", "snap-1")
+        os.makedirs(snap)
+        with open(os.path.join(snap, "iwlwifi-ty-a0-gf-a0-86.ucode.zst"), "w") as f:
+            f.write("fw")
+        return snap
+
     def test_fails_without_snapshot(self):
-        with mock.patch.object(s15, "_newest_snapshot", return_value=None):
-            ctx = FakeCtx(config={"state_dir": "/tmp/na"})
-            r = run_skill("s15_fw_restore", ctx)
-            self.assertEqual(r["status"], "failed")
-            self.assertIn("no snapshots", r["evidence"])
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(s15, "_newest_snapshot", return_value=None):
+                ctx = FakeCtx(config={"state_dir": td})
+                r = run_skill("s15_fw_restore", ctx)
+                self.assertEqual(r["status"], "failed")
+                self.assertIn("no snapshots", r["evidence"])
 
     def test_restores_newest_snapshot(self):
-        with mock.patch.object(s15, "_newest_snapshot",
-                               return_value="/tmp/na/fw-backup/snap-1"):
-            ctx = FakeCtx(config={"state_dir": "/tmp/na"}, responses={
-                "/usr/local/sbin/net-agent-fw-restore.sh": ok()})
-            r = run_skill("s15_fw_restore", ctx)
-            self.assertEqual(r["status"], "ok")
-            # restore-target file written, wrapper invoked elevated
-            writes = [c for c in ctx.calls if c[0] == "write"]
-            self.assertEqual(writes[0][1], "/tmp/na/restore-target")
-            self.assertIn(["sudo", "-n", "/usr/local/sbin/net-agent-fw-restore.sh"],
-                          ctx.calls)
+        with tempfile.TemporaryDirectory() as td:
+            snap = self._make_snapshot(td)
+            with mock.patch.object(s15, "_newest_snapshot", return_value=snap):
+                ctx = FakeCtx(config={"state_dir": td}, responses={
+                    "/usr/local/sbin/net-agent-fw-restore.sh": ok()})
+                r = run_skill("s15_fw_restore", ctx)
+                self.assertEqual(r["status"], "ok")
+                # restore-target file written, wrapper invoked elevated
+                writes = [c for c in ctx.calls if c[0] == "write"]
+                self.assertEqual(writes[0][1], os.path.join(td, "restore-target"))
+                self.assertIn(["sudo", "-n", "/usr/local/sbin/net-agent-fw-restore.sh"],
+                              ctx.calls)
 
     def test_reports_wrapper_failure(self):
-        with mock.patch.object(s15, "_newest_snapshot",
-                               return_value="/tmp/na/fw-backup/snap-1"):
-            ctx = FakeCtx(config={"state_dir": "/tmp/na"}, responses={
-                "/usr/local/sbin/net-agent-fw-restore.sh":
-                    fail(err="restore failed")})
-            r = run_skill("s15_fw_restore", ctx)
-            self.assertEqual(r["status"], "failed")
-            self.assertIn("restore failed", r["evidence"])
+        with tempfile.TemporaryDirectory() as td:
+            snap = self._make_snapshot(td)
+            with mock.patch.object(s15, "_newest_snapshot", return_value=snap):
+                ctx = FakeCtx(config={"state_dir": td}, responses={
+                    "/usr/local/sbin/net-agent-fw-restore.sh":
+                        fail(err="restore failed")})
+                r = run_skill("s15_fw_restore", ctx)
+                self.assertEqual(r["status"], "failed")
+                self.assertIn("restore failed", r["evidence"])
 
 
 class TestFwStatus(_RootCase):

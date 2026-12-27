@@ -66,8 +66,8 @@ import {
   type IdeaSeed,
   type ImaginationResult,
 } from './imagination-service.js';
-import { IdeaArchiveService, type ExclusionRegion } from './idea-archive-service.js';
-import { FocusedConsolidationService } from './focused-consolidation-service.js';
+import { IdeaArchiveService, type CoverageView, type ExclusionRegion } from './idea-archive-service.js';
+import { FocusedConsolidationService, type SalienceTrace } from './focused-consolidation-service.js';
 import {
   CognitiveAllocationError,
   getPortfolio,
@@ -90,6 +90,72 @@ function nonEmpty(value: unknown): string | null {
 
 function textHash(text: unknown): string {
   return sha256Hex(String(text ?? '')).slice(0, 16);
+}
+
+function assertMissionScope(
+  mission: { owner_id?: unknown } | null | undefined,
+  userId: string,
+  caller: CallerIdentity | undefined,
+  operation: string,
+): void {
+  if (!mission) return;
+  if (caller?.trusted) return;
+  const owner = typeof mission.owner_id === 'string' ? mission.owner_id : '';
+  if (!owner || owner !== userId) {
+    throw new FirstPassError(
+      `Caller '${caller?.user_id ?? userId}' may not ${operation} for mission owned by '${owner || '(unknown)'}'`,
+      'forbidden',
+    );
+  }
+}
+
+async function memberHasMissionData(db: Db, identity: string, missionId: string): Promise<boolean> {
+  const [traces, seeds, cells] = await Promise.all([
+    db.collection('salience_traces').countDocuments({ user_id: identity, mission_id: missionId }),
+    db.collection('idea_seeds').countDocuments({ user_id: identity, mission_id: missionId }),
+    db.collection('idea_archive_cells').countDocuments({ user_id: identity, mission_id: missionId }),
+  ]);
+  return traces > 0 || seeds > 0 || cells > 0;
+}
+
+function emptyCoverage(missionId: string, userId: string, createdAt: string): CoverageView {
+  return {
+    mission_id: missionId,
+    user_id: userId,
+    cells_total: 0,
+    cells_by_dimension: {} as CoverageView['cells_by_dimension'],
+    new_cells_this_cycle: 0,
+    cycle_id: null,
+    occupancy: { occupied: 0, possible: 0, ratio: 0 },
+    gaps: [],
+    descriptor_dimensions: [],
+    coverage_date: createdAt,
+    scan: {
+      cells_limit: 0,
+      cells_scanned: 0,
+      cells_truncated: false,
+      seeds_dedupe_limit: 0,
+      seeds_scanned: 0,
+      seeds_truncated: false,
+      truncated: false,
+      cells_unknown_dimension: 0,
+    },
+  };
+}
+
+async function hasEnvelopeGrant(
+  db: Db,
+  ownerId: string,
+  missionId: string,
+  childLabel: string,
+): Promise<boolean> {
+  const row = await db
+    .collection(COGNITIVE_TEAM_COLLECTIONS.inheritanceEnvelopes)
+    .findOne(
+      { parent_identity_id: ownerId, mission_id: missionId, child_label: childLabel },
+      { projection: { envelope_id: 1 } },
+    );
+  return Boolean(row);
 }
 
 // ── Shapes ──────────────────────────────────────────────────────────────────
@@ -330,6 +396,7 @@ export async function planFirstPass(db: Db, args: PlanFirstPassArgs): Promise<Pl
   const createdAt = now();
   const mission = await new MissionStateService(db).getMissionState(missionId);
   if (!mission) throw new FirstPassError(`mission state not found: ${missionId}`, 'mission_not_found');
+  assertMissionScope(mission, userId, args.caller, 'plan a first pass');
 
   const team = args.team.map((member) => ({
     identity: nonEmpty(member?.identity) ?? '',
@@ -380,16 +447,37 @@ export async function planFirstPass(db: Db, args: PlanFirstPassArgs): Promise<Pl
       }
     }
 
-    const traces = await new FocusedConsolidationService(db).getTraces(member.identity, { missionId, limit: 1 });
-    const trace = traces[0] ?? null;
-    if (!trace && !blocked) blocked = 'no_salience_trace';
+    const trusted = args.caller?.trusted === true;
+    const memberInScope =
+      trusted ||
+      member.identity === userId ||
+      member.identity === mission.owner_id ||
+      (await hasEnvelopeGrant(db, mission.owner_id as string, missionId, member.identity));
+    let trace: SalienceTrace | null = null;
+    let coverage: Awaited<ReturnType<IdeaArchiveService['coverage']>>;
+    let exclusions: PortfolioExclusion[] = [];
+    let context: Awaited<ReturnType<typeof buildImaginationInputs>> | null = null;
+    if (!memberInScope) {
+      if (await memberHasMissionData(db, member.identity, missionId)) {
+        throw new FirstPassError(
+          `Caller '${args.caller?.user_id ?? userId}' may not read mission data of team member '${member.identity}' outside the mission's team scope`,
+          'forbidden',
+        );
+      }
+      if (!blocked) blocked = 'no_salience_trace';
+      coverage = emptyCoverage(missionId, member.identity, createdAt);
+    } else {
+      const traces = await new FocusedConsolidationService(db).getTraces(member.identity, { missionId, limit: 1 });
+      trace = traces[0] ?? null;
+      if (!trace && !blocked) blocked = 'no_salience_trace';
 
-    const coverage = await new IdeaArchiveService(db).coverage(missionId, member.identity);
-    const context = trace ? await buildImaginationInputs(db, mission, trace) : null;
-    const exclusions = mergeExclusions(
-      (context?.exclusions ?? []).map(fingerprint),
-      await archiveExclusions(db, member.identity, missionId),
-    );
+      coverage = await new IdeaArchiveService(db).coverage(missionId, member.identity);
+      context = trace ? await buildImaginationInputs(db, mission, trace) : null;
+      exclusions = mergeExclusions(
+        (context?.exclusions ?? []).map(fingerprint),
+        await archiveExclusions(db, member.identity, missionId),
+      );
+    }
 
     const traceSummary: TraceShape[] = (trace?.signals ?? []).map((signal, index) => ({
       signal_id: context?.signal_ids[index] ?? '',
@@ -539,7 +627,7 @@ async function runRequest(db: Db, pass: FirstPassRecord, request: FirstPassReque
       run_id: null,
       seeds: [],
       rejections: [],
-      exclusions: await archiveExclusions(db, request.agent.identity, pass.mission_id),
+      exclusions: [],
       seeds_generated: 0,
       seeds_admitted: 0,
       seeds_rejected: 0,
@@ -629,6 +717,9 @@ export async function runFirstPass(db: Db, args: RunFirstPassArgs): Promise<RunF
   if (args.caller && !args.caller.trusted && args.caller.user_id !== userId) {
     throw new FirstPassError(`Caller '${args.caller.user_id}' may not run a first pass for '${userId}'`, 'forbidden');
   }
+  const mission = await new MissionStateService(db).getMissionState(plan.mission_id);
+  if (!mission) throw new FirstPassError(`mission state not found: ${plan.mission_id}`, 'mission_not_found');
+  assertMissionScope(mission, userId, args.caller, 'run a first pass');
 
   const results: FirstPassAgentResult[] = [];
   for (const request of plan.requests) {
@@ -664,9 +755,13 @@ export async function runFirstPass(db: Db, args: RunFirstPassArgs): Promise<RunF
   return { pass: record, results };
 }
 
-/** Read a stored first pass (verified). */
-export async function readFirstPass(db: Db, passId: string): Promise<FirstPassRecord | null> {
-  const row = await getPortfolio(db, passId);
+/** Read a stored first pass (verified, caller-scoped). */
+export async function readFirstPass(
+  db: Db,
+  passId: string,
+  caller?: CallerIdentity,
+): Promise<FirstPassRecord | null> {
+  const row = await getPortfolio(db, passId, caller);
   return (row as unknown as FirstPassRecord | null) ?? null;
 }
 
@@ -783,6 +878,10 @@ export async function synthesizePortfolios(db: Db, args: SynthesizeArgs): Promis
   if (args.caller && !args.caller.trusted && args.caller.user_id !== userId) {
     throw new FirstPassError(`Caller '${args.caller.user_id}' may not synthesize for '${userId}'`, 'forbidden');
   }
+  const mission = await new MissionStateService(db).getMissionState(missionId);
+  if (!mission) throw new FirstPassError(`mission state not found: ${missionId}`, 'mission_not_found');
+  assertMissionScope(mission, userId, args.caller, 'synthesize portfolios');
+
   await ensureCognitiveTeamIndexes(db);
   const now = args.now ?? (() => new Date().toISOString());
   const createdAt = now();

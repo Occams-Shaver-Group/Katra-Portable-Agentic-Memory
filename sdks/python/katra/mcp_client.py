@@ -328,9 +328,11 @@ class KatraMCPClient:
                 status_code=raw_resp.status_code,
             )
 
-        return self._parse_response(raw_resp.text, payload["id"])
+        return self._parse_response(raw_resp.text, payload["id"],
+                                    raw_resp.status_code)
 
-    def _parse_response(self, body: str, request_id: int) -> Dict[str, Any]:
+    def _parse_response(self, body: str, request_id: int,
+                        status_code: Optional[int] = None) -> Dict[str, Any]:
         """Parse an SSE or JSON body into a JSON-RPC response dict."""
         # Optimistic: try direct JSON first (non-streaming responses).
         try:
@@ -366,7 +368,11 @@ class KatraMCPClient:
                     continue
 
         # If nothing matched, return the raw body as a result for debugging.
-        _LOGGER.warning("Could not parse MCP response body. Raw: %.300s", body)
+        _LOGGER.warning(
+            "Could not parse MCP response (status=%s, length=%d bytes, "
+            "sse_frames=%d); returning raw body as text",
+            status_code, len(body), len(matches),
+        )
         return {
             "jsonrpc": "2.0",
             "id": request_id,

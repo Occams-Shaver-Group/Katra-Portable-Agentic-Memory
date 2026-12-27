@@ -8,7 +8,7 @@
  * expose id/_id/score, and deterministic keyword hits (literal known-item pass
  * first) rank ahead of semantic augmentation when the embedding model is ready.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
 // Fixtures + a minimal Mongo-filter matcher, hoisted so the vi.mock factories
@@ -126,21 +126,42 @@ vi.mock('../../src/services/infrastructure/embedding-service.js', () => ({
 
 // ---------------------------------------------------------------------------
 import { Hono } from 'hono';
+import { createCallerAuthMiddleware } from '../../src/middleware/caller-auth.js';
 import { create_admin_routes } from '../../src/routes/admin-routes.js';
+import {
+  clearClientKeyIdentities,
+  ensureApiKeys,
+} from '../../src/utils/api-key-manager.js';
+
+const ADMIN_KEY = 'katra-admin-memory-search-test-key';
+const envNames = ['MCP_API_KEY', 'ADMIN_API_KEY', 'KATRA_API_KEY', 'BACKUP_MCP_KEYS', 'BACKUP_KATRA_KEYS'];
 
 const app = new Hono();
+app.use('/api/*', createCallerAuthMiddleware());
 app.route('/api/v1/admin', create_admin_routes());
 
 async function search(params: Record<string, string>) {
   const qs = new URLSearchParams(params).toString();
-  return app.request(`/api/v1/admin/memory-search?${qs}`);
+  return app.request(`/api/v1/admin/memory-search?${qs}`, {
+    headers: { Authorization: `Bearer ${ADMIN_KEY}` },
+  });
 }
 
 describe('admin /memory-search — query+collection honored without user_id', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     h.embedding.isReady = false;
     h.embedding.searchSimilar.mockReset();
     h.embedding.searchSimilar.mockResolvedValue([]);
+    clearClientKeyIdentities();
+    for (const name of envNames) delete process.env[name];
+    process.env.MCP_API_KEY = 'katra-mcp-memory-search-test-key';
+    process.env.KATRA_API_KEY = ADMIN_KEY;
+    await ensureApiKeys();
+  });
+
+  afterEach(() => {
+    clearClientKeyIdentities();
+    for (const name of envNames) delete process.env[name];
   });
 
   it('bogus query (no user_id) returns 0 results instead of recent facts', async () => {
@@ -220,8 +241,18 @@ describe('admin /memory-search — query+collection honored without user_id', ()
 });
 
 describe('admin /memory-search — hybrid semantic augmentation', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     h.embedding.searchSimilar.mockReset();
+    clearClientKeyIdentities();
+    for (const name of envNames) delete process.env[name];
+    process.env.MCP_API_KEY = 'katra-mcp-memory-search-test-key';
+    process.env.KATRA_API_KEY = ADMIN_KEY;
+    await ensureApiKeys();
+  });
+
+  afterEach(() => {
+    clearClientKeyIdentities();
+    for (const name of envNames) delete process.env[name];
   });
 
   it('ranks deterministic keyword hits ahead of semantic augmentation, merged and deduped', async () => {

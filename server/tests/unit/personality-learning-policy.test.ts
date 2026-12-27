@@ -65,7 +65,7 @@ afterEach(() => {
 describe('the §9 learning decision is DATA on the identity record', () => {
   it('flag OFF: the legacy document still carries exactly the pre-iteration fields', async () => {
     delete process.env.PER_IDENTITY_PERSONALITY;
-    await updatePersonalityConfig(DB.asDb(), 'agent-a', VALID_PATCH, untrusted('agent-a'));
+    await updatePersonalityConfig(DB.asDb(), 'agent-a', VALID_PATCH, TRUSTED);
     expect(Object.keys(settings().docs[0]).sort()).toEqual(
       ['key', 'max_context_tokens', 'personality', 'scoring', 'source_weights', 'updated_at'],
     );

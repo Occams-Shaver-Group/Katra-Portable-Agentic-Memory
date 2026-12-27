@@ -14,6 +14,8 @@
  */
 
 import { get_database } from '../../database/connection.js';
+import { resolveUserId, runWithCaller } from '../../kernel/auth/caller-identity.js';
+import { escape_regex } from '../../utils/regex-escape.js';
 import { DecisionActionService } from '../processing/decision-action-service.js';
 import type { ConsolidationProfile } from '../infrastructure/consolidation-output-bus.js';
 
@@ -124,12 +126,20 @@ export class EmotionalContextService {
         ];
         const formalityLevel = profile.communicationStyle?.formalityLevel ?? 0;
         const emotion = formalityLevel > 0.7 ? 'engaged' : 'curious';
+        const targetUserId =
+          typeof profile.userId === 'string' && profile.userId.trim().length > 0
+            ? profile.userId.trim()
+            : resolveUserId();
         for (const entity of entities) {
           if (entity) {
-            await this.updateEmotionalResponse(entity, {
-              emotion,
-              intensity: 0.3,
-            });
+            await runWithCaller(
+              { user_id: targetUserId, trusted: false },
+              () =>
+                this.updateEmotionalResponse(entity, {
+                  emotion,
+                  intensity: 0.3,
+                }),
+            );
           }
         }
       });
@@ -139,19 +149,28 @@ export class EmotionalContextService {
     }
   }
 
-  async getEmotionalContext(entity: string): Promise<EmotionalContext | null> {
+  async getEmotionalContext(entity: string, userId?: string): Promise<EmotionalContext | null> {
     try {
       const db = get_database();
       if (!db) return null;
 
-      // Query the reflection store for emotional metadata about this entity
+      const safeEntity =
+        typeof entity === 'string' ? entity.trim().slice(0, 200) : String(entity ?? '').trim().slice(0, 200);
+      if (!safeEntity) return null;
+      const scopedUserId = resolveUserId(userId);
+
+      // Exact, case-insensitive match on an ESCAPED regex (never raw entity
+      // text), scoped to the calling user so another identity's node is not
+      // readable.
+      const escaped = escape_regex(safeEntity);
       const reflectionNode = await db.collection('reflection_nodes').findOne({
-        name: { $regex: new RegExp(entity, 'i') },
+        user_id: scopedUserId,
+        name: { $regex: `^${escaped}$`, $options: 'i' },
       });
 
       if (!reflectionNode) {
         return {
-          entity,
+          entity: safeEntity,
           dominant_emotion: 'neutral',
           intensity: 0,
           trajectory: 'stable',
@@ -161,7 +180,7 @@ export class EmotionalContextService {
       }
 
       return {
-        entity,
+        entity: safeEntity,
         dominant_emotion: reflectionNode.properties?.dominant_emotion || 'neutral',
         intensity: reflectionNode.properties?.emotional_intensity || 0,
         trajectory: reflectionNode.properties?.trajectory || 'stable',
@@ -174,24 +193,43 @@ export class EmotionalContextService {
     }
   }
 
-  async updateEmotionalResponse(entity: string, event: { emotion: string; intensity: number }): Promise<void> {
+  async updateEmotionalResponse(
+    entity: string,
+    event: { emotion: string; intensity: number },
+    userId?: string,
+  ): Promise<void> {
     try {
       const db = get_database();
       if (!db) return;
 
+      const safeEntity =
+        typeof entity === 'string' ? entity.trim().slice(0, 200) : String(entity ?? '').trim().slice(0, 200);
+      if (!safeEntity) return;
+      const scopedUserId = resolveUserId(userId);
+
       await db.collection('reflection_nodes').updateOne(
-        { name: entity },
+        {
+          user_id: scopedUserId,
+          name: safeEntity,
+        },
         {
           $set: {
-            'properties.dominant_emotion': event.emotion,
-            'properties.emotional_intensity': event.intensity,
+            'properties.dominant_emotion': String(event.emotion ?? '').slice(0, 80),
+            'properties.emotional_intensity': Number.isFinite(Number(event.intensity))
+              ? Number(event.intensity)
+              : 0,
             'properties.updated_at': new Date().toISOString(),
           },
           $inc: { 'properties.event_count': 1 },
+          $setOnInsert: {
+            user_id: scopedUserId,
+            name: safeEntity,
+            entity_name: safeEntity,
+          },
           // F2: emotional-context docs are personal — forced private.
           $unset: { shared_id: '' },
         },
-        { upsert: true }
+        { upsert: true, collation: { locale: 'en', strength: 2 } }
       );
     } catch (err) {
       console.error('[EmotionalContextService] updateEmotionalResponse failed:', err);

@@ -478,12 +478,14 @@ describe('retract path', () => {
 
   it('marks a found memory retracted and reports reason and superseded note', async () => {
     const oid = new ObjectId();
-    h.semanticDocs.push({ _id: oid, content: 'old fact', status: 'active' });
-    const result = await handleRetractMemory({
-      memory_id: oid.toHexString(),
-      reason: 'superseded',
-      superseded_by_id: 'replacement-id',
-    });
+    h.semanticDocs.push({ _id: oid, content: 'old fact', status: 'active', user_id: 'agent-a' });
+    const result = await runWithCaller(AGENT_A, () =>
+      handleRetractMemory({
+        memory_id: oid.toHexString(),
+        reason: 'superseded',
+        superseded_by_id: 'replacement-id',
+      }),
+    );
     const text = result[0].text;
     expect(text).toContain('✅ Memory retracted.');
     expect(text).toContain(`**ID:** \`${oid.toHexString()}\``);
@@ -500,14 +502,41 @@ describe('retract path', () => {
 
   it('omits the superseded note when no replacement id is given', async () => {
     const oid = new ObjectId();
-    h.semanticDocs.push({ _id: oid, content: 'stale fact', status: 'active' });
-    const result = await handleRetractMemory({
-      memory_id: oid.toHexString(),
-      reason: 'wrong',
-    });
+    h.semanticDocs.push({ _id: oid, content: 'stale fact', status: 'active', user_id: 'agent-a' });
+    const result = await runWithCaller(AGENT_A, () =>
+      handleRetractMemory({
+        memory_id: oid.toHexString(),
+        reason: 'wrong',
+      }),
+    );
     expect(result[0].text).toContain('✅ Memory retracted.');
     expect(result[0].text).not.toContain('Superseded by');
     expect(h.semanticDocs[0].status).toBe('retracted');
     expect(h.semanticDocs[0].superseded_by).toBeUndefined();
+  });
+
+  it('denies an untrusted caller retracting another user memory', async () => {
+    const oid = new ObjectId();
+    h.semanticDocs.push({ _id: oid, content: 'bob secret', status: 'active', user_id: 'agent-b' });
+
+    const result = await runWithCaller(AGENT_A, () =>
+      handleRetractMemory({ memory_id: oid.toHexString(), reason: 'malicious' }),
+    );
+
+    expect(result[0].text).toContain('No memory found');
+    expect(h.semanticDocs[0].status).toBe('active');
+    expect(h.semanticDocs[0]).not.toHaveProperty('retracted_reason');
+  });
+
+  it('allows a trusted caller to retract any memory', async () => {
+    const oid = new ObjectId();
+    h.semanticDocs.push({ _id: oid, content: 'bob secret', status: 'active', user_id: 'agent-b' });
+
+    const result = await runWithCaller({ user_id: 'operator', trusted: true }, () =>
+      handleRetractMemory({ memory_id: oid.toHexString(), reason: 'operator cleanup' }),
+    );
+
+    expect(result[0].text).toContain('✅ Memory retracted.');
+    expect(h.semanticDocs[0].status).toBe('retracted');
   });
 });

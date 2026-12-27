@@ -565,12 +565,13 @@ export function compileCreativeBaton(input: CreativeBatonCompileInput): Creative
     baton_id: derivedId(
       'cbaton',
       {
+        user_id: userId,
         mission_id: missionId,
         cycle_id: cycleId,
         problem_state_digest: String(input.trace.problem_state_digest ?? ''),
         seed_ids: candidatePortfolio.map((candidate) => candidate.seed_id),
       },
-      hashSeed(`creative_baton:${missionId}:${cycleId}`),
+      hashSeed(`creative_baton:${userId}:${missionId}:${cycleId}`),
     ),
     user_id: userId,
     mission_id: missionId,
@@ -639,7 +640,10 @@ export class CreativeBatonService {
   async compileAndStore(input: CreativeBatonCompileInput): Promise<{ baton: CreativeBaton; reused: boolean }> {
     await ensureCreativeBatonIndexes(this.db);
     const baton = compileCreativeBaton(input);
-    const existing = await this.batons().findOne({ baton_id: baton.baton_id }, { projection: { _id: 0 } });
+    const existing = await this.batons().findOne(
+      { baton_id: baton.baton_id, user_id: baton.user_id },
+      { projection: { _id: 0 } },
+    );
     if (existing) {
       const stored = existing as unknown as Record<string, unknown>;
       const integrity = verifyStoredBaton(stored);
@@ -669,7 +673,10 @@ export class CreativeBatonService {
       // Two concurrent compilations of one cycle race on the unique baton_id;
       // the loser reads the winner's row (one baton per cycle, never two) — and
       // verifies it like any other read for use.
-      const winner = await this.batons().findOne({ baton_id: baton.baton_id }, { projection: { _id: 0 } });
+      const winner = await this.batons().findOne(
+        { baton_id: baton.baton_id, user_id: baton.user_id },
+        { projection: { _id: 0 } },
+      );
       if (!winner) throw error;
       const integrity = verifyStoredBaton(winner as unknown as Record<string, unknown>);
       if (!integrity.ok) throw new CreativeBatonError(integrity.reason, integrity.code!);

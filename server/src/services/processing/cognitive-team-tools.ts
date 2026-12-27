@@ -36,7 +36,7 @@
  * services re-check the same pin independently.
  */
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { zodToJsonSchema } from '../../utils/zod-json-schema.js';
 import type { TextContent } from '@modelcontextprotocol/sdk/types.js';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { get_database } from '../../database/connection.js';

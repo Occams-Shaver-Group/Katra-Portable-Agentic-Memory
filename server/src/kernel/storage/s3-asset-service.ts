@@ -20,7 +20,11 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { get_database } from '../auth/db-provider.js';
+import { getCaller, type CallerIdentity } from '../auth/caller-identity.js';
+import { escape_regex } from '../util/regex-escape.js';
 import { v4 as uuidv4 } from 'uuid';
+
+export type AssetAccessCaller = string | Pick<CallerIdentity, 'user_id' | 'trusted'>;
 
 export interface AssetMetadata {
     asset_id: string;
@@ -180,15 +184,39 @@ export class S3AssetService {
         }
     }
 
+    /** Resolve the effective caller for asset access checks. */
+    private resolveAccessCaller(caller?: AssetAccessCaller): { user_id: string; trusted: boolean } {
+        if (typeof caller === 'string') return { user_id: caller, trusted: false };
+        if (caller && typeof caller === 'object' && typeof caller.user_id === 'string') {
+            return { user_id: caller.user_id, trusted: caller.trusted === true };
+        }
+        const current = getCaller();
+        return { user_id: current.user_id, trusted: current.trusted };
+    }
+
+    /**
+     * Ownership/tenant guard: untrusted callers can only access assets they
+     * own. A foreign asset is reported as not found so existence is not leaked.
+     */
+    private assert_asset_access(metadata: AssetMetadata, caller?: AssetAccessCaller): void {
+        const effective = this.resolveAccessCaller(caller);
+        if (effective.trusted) return;
+        if (!metadata.user_id || metadata.user_id !== effective.user_id) {
+            throw new Error(`Asset not found: ${metadata.asset_id}`);
+        }
+    }
+
     /**
      * Get signed download URL for asset
      * @param asset_id Asset identifier
      * @param expires_in Expiry time in seconds
+     * @param caller Optional caller identity (defaults to the current ALS caller)
      * @returns Signed download URL and metadata
      */
     async get_download_url(
         asset_id: string, 
-        expires_in: number = this.SIGNED_URL_EXPIRY
+        expires_in: number | AssetAccessCaller = this.SIGNED_URL_EXPIRY,
+        caller?: AssetAccessCaller
     ): Promise<{
         download_url: string;
         cdn_url?: string;
@@ -196,12 +224,15 @@ export class S3AssetService {
         expires_at: Date;
     }> {
         console.log(`🔗 Generating download URL for asset: ${asset_id}`);
+        const effectiveCaller = typeof expires_in === 'number' ? caller : expires_in;
+        const effectiveExpiresIn = typeof expires_in === 'number' ? expires_in : this.SIGNED_URL_EXPIRY;
         
         // Get asset metadata from MongoDB
         const metadata = await this.get_asset_metadata(asset_id);
         if (!metadata) {
             throw new Error(`Asset not found: ${asset_id}`);
         }
+        this.assert_asset_access(metadata, effectiveCaller);
         
         // Update access tracking
         await this.track_asset_access(asset_id);
@@ -213,10 +244,10 @@ export class S3AssetService {
         });
         
         const download_url = await getSignedUrl(this.s3_client, get_object_command, { 
-            expiresIn: expires_in 
+            expiresIn: effectiveExpiresIn
         });
         
-        const expires_at = new Date(Date.now() + expires_in * 1000);
+        const expires_at = new Date(Date.now() + effectiveExpiresIn * 1000);
         
         console.log(`✅ Download URL generated for ${asset_id}, expires at ${expires_at.toISOString()}`);
         
@@ -301,7 +332,7 @@ export class S3AssetService {
      * @param asset_id Asset identifier
      * @returns Deletion result
      */
-    async delete_asset(asset_id: string): Promise<{
+    async delete_asset(asset_id: string, caller?: AssetAccessCaller): Promise<{
         deleted: boolean;
         metadata_removed: boolean;
     }> {
@@ -313,6 +344,7 @@ export class S3AssetService {
             console.log(`⚠️ Asset metadata not found: ${asset_id}`);
             return { deleted: false, metadata_removed: false };
         }
+        this.assert_asset_access(metadata, caller);
         
         let deleted = false;
         
@@ -368,7 +400,7 @@ export class S3AssetService {
         
         if (options.user_id) filter.user_id = options.user_id;
         if (options.session_id) filter.session_id = options.session_id;
-        if (options.content_type) filter.content_type = new RegExp(options.content_type, 'i');
+        if (options.content_type) filter.content_type = new RegExp(escape_regex(options.content_type), 'i');
         if (options.tags) filter.tags = { $in: options.tags };
         
         // Build sort criteria
@@ -682,11 +714,12 @@ export class S3AssetService {
      * Get file content from MinIO as a buffer.
      * Used to inject file contents into the chat context.
      */
-    async get_file_content(asset_id: string): Promise<{ buffer: Buffer; content_type: string; filename: string }> {
+    async get_file_content(asset_id: string, caller?: AssetAccessCaller): Promise<{ buffer: Buffer; content_type: string; filename: string }> {
         const metadata = await this.get_asset_metadata(asset_id);
         if (!metadata) {
             throw new Error(`Asset not found: ${asset_id}`);
         }
+        this.assert_asset_access(metadata, caller);
 
         const command = new GetObjectCommand({
             Bucket: metadata.s3_bucket,

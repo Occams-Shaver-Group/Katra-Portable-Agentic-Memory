@@ -649,13 +649,17 @@ export async function getActivation(
 // of goals, allocations and results). No journal/reflection/emotional
 // content is ever touched — pinned by the privacy fixture test.
 export async function getExecutive(
-  _caller: CallerIdentity,
+  caller: CallerIdentity,
   _query?: DashboardQuery,
 ): Promise<DashboardResult> {
   const d = db();
+  const filter: Record<string, unknown> = { event_type: 'executive_action' };
+  if (!caller.trusted) {
+    filter.user_id = caller.user_id;
+  }
   const rows = (await d
     .collection('episodic_events')
-    .find({ event_type: 'executive_action' }, { projection: { _id: 0, id: 1, timestamp: 1, content: 1 } })
+    .find(filter, { projection: { _id: 0, id: 1, timestamp: 1, content: 1 } })
     .sort({ timestamp: -1 })
     .limit(25)
     .toArray()) as any[];
@@ -707,7 +711,9 @@ export async function getExecutive(
     status: 200,
     body: {
       actions: parsed,
-      basis: 'episodic_events, event_type executive_action, newest 25 — the system\'s own goal/allocation/result log',
+      basis: caller.trusted
+        ? 'episodic_events, event_type executive_action, newest 25 — the system\'s own goal/allocation/result log'
+        : `episodic_events, event_type executive_action, newest 25 scoped to caller '${caller.user_id}' — the system\'s own goal/allocation/result log`,
       note: parsed.length === 0 ? 'No executive actions recorded yet — the executive has not acted since records began (empty with stated reason, §4.4).' : null,
     },
   };

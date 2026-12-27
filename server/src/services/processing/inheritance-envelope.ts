@@ -55,7 +55,7 @@
  * still immutable.
  */
 import type { Db } from 'mongodb';
-import type { CallerIdentity } from '../../utils/caller-identity.js';
+import { getCaller, SAFE_DEFAULT_CALLER, type CallerIdentity } from '../../utils/caller-identity.js';
 import { resolveWriteScope, stripSharedId } from '../memory/write-scope-policy.js';
 import {
   effectivePersonalityConfig,
@@ -476,6 +476,12 @@ export async function buildInheritanceEnvelope(
   if (!parentUserId) throw new InheritanceEnvelopeError('parentUserId is required', 'invalid_args');
   if (!missionId) throw new InheritanceEnvelopeError('missionId is required', 'invalid_args');
   if (!childLabel) throw new InheritanceEnvelopeError('childLabel is required', 'invalid_args');
+  if (args.caller && !args.caller.trusted && args.caller.user_id !== parentUserId) {
+    throw new InheritanceEnvelopeError(
+      `Caller '${args.caller.user_id}' may not build an inheritance envelope for '${parentUserId}'`,
+      'forbidden',
+    );
+  }
 
   const mode = args.mode === undefined || args.mode === null ? null : args.mode;
   if (mode !== null && !isCognitiveMode(mode)) {
@@ -587,9 +593,17 @@ export async function buildInheritanceEnvelope(
 export async function createInheritanceEnvelope(db: Db, args: CreateEnvelopeArgs): Promise<CreateEnvelopeResult> {
   const parentUserId = nonEmpty(args.parentUserId);
   if (!parentUserId) throw new InheritanceEnvelopeError('parentUserId is required', 'invalid_args');
-  if (args.caller && !args.caller.trusted && args.caller.user_id !== parentUserId) {
+  const ambientCaller = getCaller();
+  const caller = args.caller ?? (ambientCaller !== SAFE_DEFAULT_CALLER ? ambientCaller : undefined);
+  if (!caller) {
     throw new InheritanceEnvelopeError(
-      `Caller '${args.caller.user_id}' may not create an inheritance envelope for '${parentUserId}'`,
+      'a caller identity is required to create an inheritance envelope',
+      'forbidden',
+    );
+  }
+  if (!caller.trusted && caller.user_id !== parentUserId) {
+    throw new InheritanceEnvelopeError(
+      `Caller '${caller.user_id}' may not create an inheritance envelope for '${parentUserId}'`,
       'forbidden',
     );
   }
@@ -641,7 +655,24 @@ export async function storeEnvelope(
   db: Db,
   envelope: InheritanceEnvelope,
   parentUserId: string,
+  caller?: CallerIdentity,
 ): Promise<InheritanceEnvelope> {
+  if (!envelope || envelope.parent_identity_id !== parentUserId) {
+    throw new InheritanceEnvelopeError(
+      `envelope parent '${String(envelope?.parent_identity_id)}' does not match the granted identity '${parentUserId}'`,
+      'forbidden',
+    );
+  }
+  const ambientCaller = getCaller();
+  const effectiveCaller = caller ?? (ambientCaller !== SAFE_DEFAULT_CALLER ? ambientCaller : undefined);
+  if (effectiveCaller && !effectiveCaller.trusted) {
+    if (effectiveCaller.user_id !== parentUserId || envelope.parent_identity_id !== effectiveCaller.user_id) {
+      throw new InheritanceEnvelopeError(
+        `Caller '${effectiveCaller.user_id}' may not store an inheritance envelope granted to '${parentUserId}'`,
+        'forbidden',
+      );
+    }
+  }
   const scope = resolveWriteScope({
     caller: { user_id: parentUserId, trusted: false },
     kind: INHERITANCE_ENVELOPE_KIND,

@@ -106,6 +106,7 @@ services:
     env_file:
       - .env
     environment:
+      - HOST=0.0.0.0
       - KATRA_USER_ID=${KATRA_USER_ID:-katra}
       - KATRA_DISABLE_BACKGROUND_PROCESSOR=${KATRA_DISABLE_BACKGROUND_PROCESSOR:-false}
       - KATRA_SKILLS_DIR=/app/skills

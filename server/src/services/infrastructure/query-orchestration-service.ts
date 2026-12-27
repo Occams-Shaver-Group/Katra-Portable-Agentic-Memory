@@ -62,10 +62,10 @@ class QueryOrchestrationService {
     
     // Analyze information need to determine query strategy
     const queryTypes = this.analyzeInformationNeed(informationNeed);
-    console.log(`🧠 Building query plan for: "${informationNeed}"`, {
+    console.log('🧠 Building query plan:', {
       planId,
       queryTypes,
-      context
+      contextKeys: Object.keys(context),
     });
     
     const queries: QueryStep[] = [];
@@ -409,10 +409,12 @@ class QueryOrchestrationService {
     const startTime = Date.now();
     
     try {
+      // Log query metadata only — never filter values or document content (PII).
       console.log(`🔍 Executing query for ${queryStep.id}:`, {
         collection: queryStep.collection,
-        query: queryStep.query,
-        type: queryStep.type
+        type: queryStep.type,
+        limit: queryStep.limit ?? null,
+        filterKeys: Object.keys(queryStep.query),
       });
 
       const collection = this.database.collection(queryStep.collection);
@@ -468,7 +470,7 @@ class QueryOrchestrationService {
       console.log(`✅ Query ${queryStep.id} completed:`, {
         resultCount: data.length,
         executionTime,
-        firstResult: data.length > 0 ? data[0] : null
+        source: queryStep.collection,
       });
 
       return {

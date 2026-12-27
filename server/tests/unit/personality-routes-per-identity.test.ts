@@ -170,7 +170,7 @@ describe('personality REST — flag OFF keeps today’s global behaviour', () =>
   });
 
   it('PUT writes the legacy global record and creates no identity document', async () => {
-    const res = await call('PUT', '/personality', { key: AGENT_A_KEY, body: VALID_BODY });
+    const res = await call('PUT', '/personality?user_id=agent-a', { key: ADMIN_KEY, body: VALID_BODY });
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
@@ -185,7 +185,7 @@ describe('personality REST — flag OFF keeps today’s global behaviour', () =>
   });
 
   it('two identities still share the one legacy record (flag off = today)', async () => {
-    await call('PUT', '/personality', { key: AGENT_A_KEY, body: VALID_BODY });
+    await call('PUT', '/personality?user_id=agent-a', { key: ADMIN_KEY, body: VALID_BODY });
 
     const a = await call('GET', '/personality', { key: AGENT_A_KEY });
     const b = await call('GET', '/personality', { key: AGENT_B_KEY });
@@ -225,7 +225,7 @@ describe('personality REST — flag OFF keeps today’s global behaviour', () =>
       ['max_context_tokens', 'personality', 'scoring', 'source_weights', 'updated_at'],
     );
 
-    const put = await call('PUT', '/personality', { key: AGENT_A_KEY, body: VALID_BODY });
+    const put = await call('PUT', '/personality?user_id=agent-a', { key: ADMIN_KEY, body: VALID_BODY });
     expect(Object.keys(put.body).sort()).toEqual(
       ['config', 'message', 'origin', 'resolved_for', 'success', 'version'],
     );

@@ -1,4 +1,15 @@
 import { get_database } from '../../database/connection.js';
+import { getCaller, SAFE_DEFAULT_CALLER, resolveUserId } from '../../kernel/auth/caller-identity.js';
+
+function resolveTrustIdentity(userId?: string): string {
+  const provided = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
+  const caller = getCaller();
+  if (caller !== SAFE_DEFAULT_CALLER) {
+    if (provided && !caller.trusted && provided !== caller.user_id) return caller.user_id;
+    return provided ?? caller.user_id;
+  }
+  return provided ?? resolveUserId(undefined);
+}
 
 export type DriveName = 'coherence' | 'novelty' | 'connection' | 'growth' | 'survival';
 
@@ -349,9 +360,13 @@ export class MotivationalEngine {
     };
   }
 
-  async getSourceTrust(sourceId: string): Promise<SourceTrustRecord> {
+  async getSourceTrust(sourceId: string, userId?: string): Promise<SourceTrustRecord> {
     const db = get_database();
-    const record = await db.collection('source_trust_records').findOne({ source_id: sourceId });
+    const identity = resolveTrustIdentity(userId);
+    const record = await db.collection('source_trust_records').findOne({
+      user_id: identity,
+      source_id: sourceId,
+    });
     if (!record) {
       return {
         sourceId,
@@ -370,9 +385,13 @@ export class MotivationalEngine {
     };
   }
 
-  async updateSourceTrust(sourceId: string, event: TrustEventType): Promise<SourceTrustRecord> {
+  async updateSourceTrust(sourceId: string, event: TrustEventType, userId?: string): Promise<SourceTrustRecord> {
     const db = get_database();
-    const existing = await db.collection('source_trust_records').findOne({ source_id: sourceId });
+    const identity = resolveTrustIdentity(userId);
+    const existing = await db.collection('source_trust_records').findOne({
+      user_id: identity,
+      source_id: sourceId,
+    });
 
     let trustScore = existing ? existing.trust_score : 0.5;
     let corroborationCount = existing ? (existing.corroboration_count || 0) : 0;
@@ -388,15 +407,16 @@ export class MotivationalEngine {
 
     const now = new Date();
     await db.collection('source_trust_records').updateOne(
-      { source_id: sourceId },
+      { user_id: identity, source_id: sourceId },
       {
         $set: {
+          user_id: identity,
           trust_score: parseFloat(trustScore.toFixed(4)),
           corroboration_count: corroborationCount,
           contradiction_count: contradictionCount,
           last_updated: now,
         },
-        $setOnInsert: { source_id: sourceId },
+        $setOnInsert: { user_id: identity, source_id: sourceId },
       },
       { upsert: true }
     );
@@ -410,9 +430,10 @@ export class MotivationalEngine {
     };
   }
 
-  async applyTrustDecay(): Promise<void> {
+  async applyTrustDecay(userId?: string): Promise<void> {
     const db = get_database();
-    const records = await db.collection('source_trust_records').find({}).toArray();
+    const filter = userId ? { user_id: resolveTrustIdentity(userId) } : {};
+    const records = await db.collection('source_trust_records').find(filter).toArray();
     const now = new Date();
     for (const record of records) {
       const lastUpdated = record.last_updated ? new Date(record.last_updated) : now;
@@ -420,8 +441,11 @@ export class MotivationalEngine {
       if (daysElapsed > 0) {
         const decay = 0.01 * daysElapsed;
         const newScore = Math.max(0, record.trust_score - decay);
+        const recordFilter = record._id !== undefined
+          ? { _id: record._id }
+          : { user_id: record.user_id, source_id: record.source_id };
         await db.collection('source_trust_records').updateOne(
-          { source_id: record.source_id },
+          recordFilter,
           { $set: { trust_score: parseFloat(newScore.toFixed(4)), last_updated: now } }
         );
       }

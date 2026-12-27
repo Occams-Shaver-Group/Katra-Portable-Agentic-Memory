@@ -15,6 +15,7 @@ import { buildScopeFilter, getMemoryScope } from './memory-scope-service.js';
 import { selectVectorCandidates } from './vector-candidate-selector.js';
 import { collapseNearDuplicates } from './result-dedupe.js';
 import { vectorIndexService } from './vector-index-service.js';
+import { escape_regex } from '../../kernel/util/regex-escape.js';
 
 /** Structural text-content shape — no dependency on the MCP SDK. */
 type TextContent = { type: 'text'; text: string };
@@ -418,11 +419,19 @@ export async function vectorSearch(args: unknown): Promise<TextContent[]> {
         .limit(input.limit)
         .toArray();
     } catch {
-      const regex = new RegExp(input.query.split(/\s+/).join('|'), 'i');
-      results = await db.collection('semantic_facts')
-        .find({ ...factsFilter, content: { $regex: regex } })
-        .limit(input.limit)
-        .toArray();
+      const terms = input.query
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 20)
+        .map(escape_regex);
+      if (terms.length > 0) {
+        const regex = new RegExp(terms.join('|'), 'i');
+        results = await db.collection('semantic_facts')
+          .find({ ...factsFilter, content: { $regex: regex } })
+          .limit(input.limit)
+          .toArray();
+      }
     }
   }
 

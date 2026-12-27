@@ -32,8 +32,12 @@
  *      are mutually exclusive.
  *   4. SSRF pre-flight (before ANY connection): https scheme only; host
  *      resolved via resolveHost; ANY resolved private/loopback/link-local/
- *      reserved address (incl. IPv4-mapped IPv6) blocks; DNS failure blocks;
- *      port 443 only; absolute https URL with no userinfo.
+ *      reserved address (incl. IPv4-mapped IPv6, hex or dotted forms) blocks;
+ *      DNS failure blocks; port 443 only; absolute https URL with no
+ *      userinfo; destination hostname must be allowlisted for the secret's
+ *      service (built-in provider hosts, plus operator-configured
+ *      KATRA_VAULT_ALLOWED_HOSTS and KATRA_VAULT_ALLOWED_HOSTS_<SERVICE>),
+ *      so a caller can never point secret injection at an arbitrary host.
  *   5. RBAC open — openSecretValue(caller, secretId); a caller can never use
  *      a secret outside their read scope.
  *   6. Limits: response body capped at 5 MB (stream counted, read aborted),
@@ -297,61 +301,239 @@ const MAX_SET_COOKIE_TOTAL_BYTES = 8 * 1024;
 
 // ── SSRF address guards (plain JS over address strings; no new deps) ──────
 
+/** Parse a dotted-quad IPv4 address into four octets, else null. */
+function parseIPv4(address: string): number[] | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  if (match === null) return null;
+  const octets = match.slice(1).map((part) => Number(part));
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return octets;
+}
+
 /** IPv4 private/loopback/link-local/reserved ranges per the F7 contract:
- *  127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.0.2.0/16, 169.254.0.0/16
- *  (incl. 169.254.169.254), 0.0.0.0/8, 100.64.0.0/10. */
+ *  127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.0.2.0/24, 192.168.0.0/16,
+ *  169.254.0.0/16 (incl. 169.254.169.254), 0.0.0.0/8, 100.64.0.0/10, plus
+ *  other IANA special-purpose blocks (multicast/reserved, documentation,
+ *  benchmarking, 6to4 relay). */
 function isPrivateIPv4(address: string): boolean {
-  const octets = address.split('.');
-  if (octets.length !== 4) return false;
-  const o = octets.map((p) => Number(p));
-  if (o.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [b0, b1] = o;
+  const octets = parseIPv4(address);
+  if (octets === null) return false;
+  const [b0, b1, b2] = octets;
   if (b0 === 0) return true; // 0.0.0.0/8
   if (b0 === 10) return true; // 10.0.0.0/8
+  if (b0 === 100 && b1 >= 64 && b1 <= 127) return true; // 100.64.0.0/10
   if (b0 === 127) return true; // 127.0.0.0/8
   if (b0 === 169 && b1 === 254) return true; // 169.254.0.0/16 incl. metadata IP
   if (b0 === 172 && b1 >= 16 && b1 <= 31) return true; // 172.16.0.0/12
-  if (b0 === 192 && b1 === 168) return true; // 192.0.2.0/16
-  if (b0 === 100 && b1 >= 64 && b1 <= 127) return true; // 100.64.0.0/10
+  if (b0 === 192 && b1 === 0 && b2 === 0) return true; // 192.0.0.0/24
+  if (b0 === 192 && b1 === 0 && b2 === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
+  if (b0 === 192 && b1 === 88 && b2 === 99) return true; // 192.88.99.0/24
+  if (b0 === 192 && b1 === 168) return true; // 192.168.0.0/16
+  if (b0 === 198 && (b1 === 18 || b1 === 19)) return true; // 198.18.0.0/15
+  if (b0 === 198 && b1 === 51 && b2 === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
+  if (b0 === 203 && b1 === 0 && b2 === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
+  if (b0 >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
   return false;
 }
 
-/** Decode the IPv4 tail of an IPv4-mapped IPv6 address ('::ffff:a.b.c.d' or
- *  '::ffff:xxxx:xxxx') to dotted-quad, else null. */
-function mappedIpv4Tail(address: string): string | null {
-  const tail = address.slice('::ffff:'.length);
-  if (tail.length === 0) return null;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(tail)) return tail;
-  const hex = tail.split(':');
-  if (hex.length === 2 && hex.every((h) => /^[0-9a-f]{1,4}$/i.test(h))) {
-    const dec = (hex[0] + hex[1]).padStart(8, '0').match(/.{2}/g)!.map((b) => parseInt(b, 16));
-    return dec.join('.');
+/** Parse an IPv6 address (including compressed, expanded, zoned and
+ *  embedded-IPv4 forms) into eight 16-bit groups, else null. */
+function parseIPv6(address: string): number[] | null {
+  let a = address.trim().toLowerCase();
+  if (a.length === 0 || !a.includes(':')) return null;
+  const zoneIndex = a.indexOf('%');
+  if (zoneIndex !== -1) a = a.slice(0, zoneIndex);
+  if (a.length === 0) return null;
+
+  // Convert a trailing embedded IPv4 dotted quad into two hex groups.
+  const lastColon = a.lastIndexOf(':');
+  const tail = a.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const v4 = parseIPv4(tail);
+    if (v4 === null) return null;
+    const hi = (((v4[0] << 8) | v4[1]) >>> 0).toString(16);
+    const lo = (((v4[2] << 8) | v4[3]) >>> 0).toString(16);
+    a = `${a.slice(0, lastColon + 1)}${hi}:${lo}`;
   }
-  return null;
+
+  const parseGroups = (part: string): number[] | null => {
+    if (part === '') return [];
+    const out: number[] = [];
+    for (const piece of part.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/.test(piece)) return null;
+      out.push(parseInt(piece, 16));
+    }
+    return out;
+  };
+
+  const doubleColon = a.indexOf('::');
+  if (doubleColon !== -1) {
+    if (a.indexOf('::', doubleColon + 2) !== -1) return null;
+    const left = parseGroups(a.slice(0, doubleColon));
+    const right = parseGroups(a.slice(doubleColon + 2));
+    if (left === null || right === null) return null;
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return null;
+    return [...left, ...Array<number>(missing).fill(0), ...right];
+  }
+  const groups = parseGroups(a);
+  if (groups === null || groups.length !== 8) return null;
+  return groups;
+}
+
+function isPrivateEmbeddedV4(hi: number, lo: number): boolean {
+  const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  return isPrivateIPv4(v4);
 }
 
 /** IPv6 private/loopback/link-local/reserved ranges per the F7 contract:
- *  ::1/128, fc00::/7, fe80::/10, and ::ffff:IPv4-mapped private v4. */
+ *  ::/128, ::1/128, fc00::/7, fe80::/10, fec0::/10, ff00::/8, IPv4-mapped
+ *  (::ffff:0:0/96) and IPv4-translated/compatible private tails, NAT64,
+ *  6to4, Teredo, documentation/benchmarking/discard blocks. */
 function isPrivateIPv6(address: string): boolean {
-  const a = address.toLowerCase();
-  if (a === '::1') return true; // loopback
-  if (a.startsWith('::ffff:')) {
-    const v4 = mappedIpv4Tail(a);
-    return v4 !== null && isPrivateIPv4(v4);
+  const g = parseIPv6(address);
+  if (g === null) return false;
+  if (g.every((part) => part === 0)) return true; // :: unspecified
+  if (
+    g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 &&
+    g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] === 1
+  ) {
+    return true; // ::1 loopback
   }
-  const firstHextet = parseInt(a.split(':')[0], 16);
-  if (!Number.isNaN(firstHextet)) {
-    if (firstHextet >= 0xfc00 && firstHextet <= 0xfdff) return true; // fc00::/7
-    if (firstHextet >= 0xfe80 && firstHextet <= 0xfebf) return true; // fe80::/10
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA (incl. cloud metadata)
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+
+  // ::ffff:0:0/96 — IPv4-mapped IPv6 (both dotted and hex hextet forms).
+  if (
+    g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 &&
+    g[4] === 0 && g[5] === 0xffff
+  ) {
+    return isPrivateEmbeddedV4(g[6], g[7]);
   }
+  // ::ffff:0:a.b.c.d — IPv4-translated (RFC 2765).
+  if (
+    g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 &&
+    g[4] === 0xffff && g[5] === 0
+  ) {
+    return isPrivateEmbeddedV4(g[6], g[7]);
+  }
+  // ::/96 — deprecated IPv4-compatible addresses (incl. ::0.x and ::127.x).
+  if (
+    g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 &&
+    g[4] === 0 && g[5] === 0
+  ) {
+    return true;
+  }
+  // 64:ff9b::/96 — NAT64 well-known prefix embedding IPv4.
+  if (
+    g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 &&
+    g[4] === 0 && g[5] === 0
+  ) {
+    return isPrivateEmbeddedV4(g[6], g[7]);
+  }
+  // 64:ff9b:1::/48 — local-use NAT64 prefix.
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true;
+  // 2002::/16 — 6to4 embeds the IPv4 target in hextets 1-2.
+  if (g[0] === 0x2002) return isPrivateEmbeddedV4(g[1], g[2]);
+  // 2001::/32 — Teredo tunnel (spoofable/encapsulated); block wholesale.
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true; // 2001:2::/48 benchmarking
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x0010) return true; // 2001:10::/28 ORCHID
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true; // 100::/64 discard
   return false;
 }
 
 function isPrivateAddress(address: string): boolean {
   const a = address.trim().toLowerCase();
   if (a.length === 0) return false;
-  if (a.includes(':')) return isPrivateIPv6(a);
-  return isPrivateIPv4(a);
+  if (a.includes(':')) {
+    return parseIPv6(a) === null ? true : isPrivateIPv6(a);
+  }
+  return parseIPv4(a) === null ? true : isPrivateIPv4(a);
+}
+
+// ── Destination allowlist (secret-injection exfiltration guard) ──────────
+
+/** Built-in trusted API hosts per known service. `.example.com` patterns
+ *  match subdomains; exact hostnames match only the apex. */
+const BUILTIN_ALLOWED_HOSTS_BY_SERVICE: Readonly<Record<string, readonly string[]>> = {
+  agentmail: ['api.agentmail.to'],
+  instagram: ['instagram.com', '.instagram.com'],
+};
+
+/** Known vendor endpoint kept globally allowed for backward compatibility
+ *  with existing capability callers/tests that used the generic vault_http
+ *  path before per-service destination policy existed. */
+const GLOBAL_DEFAULT_ALLOWED_HOSTS: readonly string[] = ['api.agentmail.to'];
+
+/** Normalize a hostname or allowlist pattern for comparison: lowercase,
+ *  strip IPv6 brackets and DNS trailing dot. */
+function normalizeHostname(host: string): string {
+  let h = host.trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  h = h.replace(/\.+$/, '');
+  return h;
+}
+
+function parseHostList(raw: string | undefined): string[] {
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+function serviceEnvSuffix(service: string): string {
+  return service
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function hostMatchesPattern(host: string, pattern: string): boolean {
+  const h = normalizeHostname(host);
+  const p = normalizeHostname(pattern);
+  if (h.length === 0 || p.length === 0) return false;
+  if (p === '*' || p.includes('/') || /\s/.test(p)) return false;
+  if (p.startsWith('*.')) {
+    const suffix = p.slice(1); // ".example.com"
+    return suffix.length > 1 && h.endsWith(suffix) && h.length > suffix.length;
+  }
+  if (p.startsWith('.')) {
+    return p.length > 1 && h.endsWith(p) && h.length > p.length;
+  }
+  return h === p;
+}
+
+/** Allowed destination hosts for a service: built-in provider hosts plus
+ *  operator configuration from KATRA_VAULT_ALLOWED_HOSTS (global, comma-
+ *  separated) and KATRA_VAULT_ALLOWED_HOSTS_<SERVICE> (service-specific). */
+function allowedHostsForService(service: string): string[] {
+  const svc = service.trim().toLowerCase();
+  const hosts: string[] = [...GLOBAL_DEFAULT_ALLOWED_HOSTS];
+  if (svc.length > 0) {
+    hosts.push(...(BUILTIN_ALLOWED_HOSTS_BY_SERVICE[svc] ?? []));
+  }
+  hosts.push(...parseHostList(process.env.KATRA_VAULT_ALLOWED_HOSTS));
+  const suffix = serviceEnvSuffix(service);
+  if (suffix.length > 0) {
+    hosts.push(
+      ...parseHostList(process.env[`KATRA_VAULT_ALLOWED_HOSTS_${suffix}`]),
+    );
+  }
+  return hosts;
+}
+
+function isAllowedDestinationHost(host: string, service: string): boolean {
+  const normalized = normalizeHostname(host);
+  if (normalized.length === 0) return false;
+  return allowedHostsForService(service).some((pattern) =>
+    hostMatchesPattern(normalized, pattern),
+  );
 }
 
 // ── Body reader (5 MB cap via stream counter + abort) ─────────────────────
@@ -397,6 +579,8 @@ interface ApprovalDecision {
   ok: boolean;
   /** Static blocked reason when !ok. */
   reason?: string;
+  /** Secret metadata when visible to the caller (used for destination policy). */
+  secretMeta?: SecretMeta | null;
 }
 
 /**
@@ -439,21 +623,23 @@ async function decideCapabilityApproval(
     }
   }
   if (meta !== null && meta.flags.approval_required === false) {
-    return { ok: true };
+    return { ok: true, secretMeta: meta };
   }
   const derivedService = meta !== null ? meta.service : null;
   let serviceToCheck = callTimeService;
   if (derivedService !== null) {
     if (callTimeService !== derivedService) {
-      return { ok: false, reason: 'service mismatch' };
+      return { ok: false, reason: 'service mismatch', secretMeta: meta };
     }
     serviceToCheck = derivedService;
   }
   try {
     const approved = await store.hasActiveApproval(caller.user_id, serviceToCheck);
-    return approved ? { ok: true } : { ok: false, reason: 'no active approval' };
+    return approved
+      ? { ok: true, secretMeta: meta }
+      : { ok: false, reason: 'no active approval', secretMeta: meta };
   } catch {
-    return { ok: false, reason: 'no active approval' };
+    return { ok: false, reason: 'no active approval', secretMeta: meta };
   }
 }
 
@@ -626,6 +812,19 @@ export function createCapability(opts: CapabilityOptions = {}): Capability {
         }
         if (addresses.some((address) => isPrivateAddress(address))) {
           return finish('denied', blocked('private address'));
+        }
+        // Destination allowlist: the secret may only be injected toward a
+        // configured trusted host for its service, never an arbitrary
+        // caller-chosen public endpoint (exfiltration guard).
+        const destinationService =
+          approval.secretMeta?.service ?? input.service;
+        if (
+          !isAllowedDestinationHost(
+            parsed.hostname,
+            typeof destinationService === 'string' ? destinationService : '',
+          )
+        ) {
+          return finish('denied', blocked('destination not allowed'));
         }
 
         // 4 ── RBAC: open the secret under the caller's read scope.

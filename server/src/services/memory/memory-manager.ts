@@ -791,16 +791,22 @@ export class MemoryManager {
 
   // Working Memory Session Management
   async set_session_state(session_id: string, user_id: string, state: any): Promise<void> {
+    if (typeof user_id !== 'string' || user_id.trim().length === 0) {
+      throw new Error('user_id is required to set session state');
+    }
+    const ownerId = user_id.trim();
     const db = get_database();
     const session: WorkingMemorySession = {
       session_id,
-      user_id,
+      user_id: ownerId,
       state,
       last_accessed: new Date()
     };
 
+    // Ownership-scoped upsert: a caller can never overwrite another user's
+    // session document even when session_ids collide.
     await db.collection('working_memory_sessions').replaceOne(
-      { session_id },
+      { session_id, user_id: ownerId },
       session,
       { upsert: true }
     );

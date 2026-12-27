@@ -772,6 +772,12 @@ async function executeCycle(
   await ensureCreativeBatonIndexes(db);
   const mission = await new MissionStateService(db).getMissionState(missionId);
   if (!mission) throw new ImaginationCycleError(`mission state not found: ${missionId}`, 'mission_not_found');
+  if (!caller.trusted && (caller.user_id !== mission.owner_id || caller.user_id !== userId)) {
+    throw new ImaginationCycleError(
+      `Caller '${caller.user_id}' may not run an imagination cycle for mission '${missionId}' owned by '${mission.owner_id}'`,
+      'untrusted_caller',
+    );
+  }
   const state = await readCycleState(db, userId, missionId);
 
   // Gate 2 — the PERSISTED cooldown. Every skip inside this function carries the
@@ -1092,6 +1098,7 @@ async function executeCycle(
       cycleId: `${cycleId}:trace`,
       trigger,
       actorId,
+      caller,
     });
   } catch (error) {
     const tokensSpent = spent();

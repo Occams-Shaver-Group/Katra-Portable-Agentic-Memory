@@ -466,8 +466,12 @@ export const create_vault_routes = (opts: VaultRoutesOptions = {}): Hono => {
 // reads the caller from getCaller(). Endpoints:
 //   POST   /enroll-totp  operator (or self) enrollment → 201 {enrolled,
 //          identity, otpauth_uri}; the URI is returned ONCE — never logged.
+//          Re-enrolling an existing identity requires `totp_code` proving
+//          possession of the current enrollment.
 //   POST   /session      {identity?, totp_code} → 201 {issued, token,
-//          expires_at} — the raw token is returned exactly once.
+//          expires_at} — the raw token is returned exactly once. Failed TOTP
+//          verifications are rate-limited/locked out per identity in the auth
+//          service (bounded in-memory failure tracker).
 //   DELETE /session      {token_hash?} → 200 {revoked}
 //   GET    /sessions     caller-scoped session list
 // Static, value-free errors: no code/token/secret is ever echoed.
@@ -499,11 +503,15 @@ export const create_auth_routes = (opts: AuthRoutesOptions = {}): Hono => {
     if (b.issuer !== undefined && b.issuer !== null && typeof b.issuer !== 'string') {
       return c.json({ success: false, error: 'auth: issuer must be a string' }, 400);
     }
+    if (b.totp_code !== undefined && b.totp_code !== null && typeof b.totp_code !== 'string') {
+      return c.json({ success: false, error: 'auth: totp_code must be a string' }, 400);
+    }
     try {
       const result = await service.enrollTotp({
         caller: getCaller(),
         identity: b.identity,
         issuer: typeof b.issuer === 'string' ? b.issuer : undefined,
+        totpCode: typeof b.totp_code === 'string' ? b.totp_code : undefined,
       });
       if (!result.enrolled) {
         return c.json(

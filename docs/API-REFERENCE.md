@@ -6,13 +6,13 @@ Katra exposes a REST API under `/api/v1/` on port 9012 (host-mapped from contain
 
 Katra resolves **who is calling** from the API key presented on the request — never from anything the client self-reports. One Katra hosts any number of named identities (one per machine or agent) plus optional tool actors.
 
-All requests present a key via:
+All requests present a key via a header (headers only — query-string keys such as `?token=` are not accepted):
 
 ```
 Authorization: Bearer <your-api-key>
 ```
 
-(Some routes — memory and reflection among them — also accept `?token=<key>` as a query parameter.)
+or `X-MCP-Auth: <your-api-key>`.
 
 **Caller resolution:**
 - **Loopback** (127.0.0.1/::1) → the trusted machine identity, no key needed.
@@ -24,7 +24,9 @@ Authorization: Bearer <your-api-key>
 API keys are stored as **SHA-256 hashes** in MongoDB (`system_settings.generated_api_keys`, `system_settings.client_keys`) — plaintext keys never touch the database. Client keys for additional identities are generated once at boot and their plaintext printed once in the server log. Timing-safe comparison is used for all key validation.
 
 **No-auth endpoints** (caller identity is still resolved, but no key is required):
-`/api/v1/health`, `/api/v1/admin/dashboard-stats`, `/api/v1/admin/memory-search`, `/api/v1/admin/pubsub/presence`, `/api/v1/admin/pubsub/topics`, `/api/v1/admin/pubsub/muted`, `/api/v1/admin/personality/profiles` (static profile catalogue — names no identity), and `GET /api/v1/admin/identity` (caller's own record).
+`/api/v1/health`, `/api/v1/admin/dashboard-stats`, `/api/v1/admin/pubsub/presence`, `/api/v1/admin/pubsub/topics`, `/api/v1/admin/pubsub/muted`, `/api/v1/admin/personality/profiles` (static profile catalogue — names no identity), and `GET /api/v1/admin/identity` (caller's own record).
+
+**Caller-scoped** (require an authenticated caller — admin key or a resolved client key; untrusted caller keys are pinned to their own identity/scope): `GET /api/v1/admin/memory-search` — an admin/trusted key may search across users (honoring `user_id` when supplied); a normal caller key has any `user_id` parameter ignored and only sees its own/scope-scoped memories.
 
 **Caller-pinned** (no admin key needed for the caller's own data, but a resolved caller is required): `GET`/`PUT /api/v1/admin/personality` — the saved personality resolves for the calling identity. Naming that same identity (`?user_id=<the caller's own id>`) is allowed and behaves exactly like omitting the parameter, so a client may always state who it is.
 
@@ -63,6 +65,8 @@ Sliding-window, Redis-backed:
 | `POST /api/v1/admin/clear-all` (destructive) | 5 req/min |
 
 Rate-limited responses return 429 with a `retry_after` field. Ingestion routes also carry a 45-second processing timeout (504 on expiry).
+
+TOTP verification for vault session issuance is additionally protected by a bounded per-identity lockout in the auth service: after 5 failed codes within 5 minutes, session issuance and re-enrollment proof attempts for that identity return `too many attempts` for 5 minutes. Re-enrolling an existing identity (`POST /api/v1/auth/enroll-totp`) requires a valid `totp_code` from the current enrollment.
 
 ---
 
@@ -501,7 +505,7 @@ All data the dashboard needs: collection counts, recent autonomous activity, pen
 
 ### GET /api/v1/admin/memory-search
 
-Public read-only search across memory collections. Params: `query`, `collection` (episodic|semantic|knowledge|reflections|all), `user_id`, `limit`. No auth.
+Authenticated, caller-scoped search across memory collections. Requires an authenticated caller (admin key or mapped client key). Params: `query`, `collection` (episodic|semantic|knowledge|reflections|all; aliases and canonical names only — unknown collections return 400), `user_id`, `limit` (1–100). An admin/trusted caller may search cross-user (with `user_id`) or all users (omitted); an untrusted caller key is pinned to its own identity/scope and any supplied `user_id` is ignored.
 
 ### POST /api/v1/admin/clear-all
 

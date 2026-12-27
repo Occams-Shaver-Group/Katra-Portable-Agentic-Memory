@@ -66,6 +66,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from 'mongodb';
+import { getCaller, SAFE_DEFAULT_CALLER, type CallerIdentity } from '../../utils/caller-identity.js';
 import { llmService } from '../infrastructure/llm-service.js';
 import { runWithUsageOrigin, usageDeltaSince, usageSnapshot } from '../infrastructure/llm-usage-ledger.js';
 import { resolveWriteScope, stripSharedId } from '../memory/write-scope-policy.js';
@@ -311,6 +312,7 @@ export interface FocusedConsolidationArgs {
   cycleId?: string;
   trigger?: string;
   actorId?: string;
+  caller?: CallerIdentity;
 }
 
 export interface FocusedConsolidationResult {
@@ -1176,6 +1178,14 @@ export class FocusedConsolidationService {
     const mission = await new MissionStateService(this.db).getMissionState(missionId);
     if (!mission) {
       throw new FocusedConsolidationError(`mission state not found: ${missionId}`, 'mission_not_found');
+    }
+    const ambientCaller = getCaller();
+    const caller = args.caller ?? (ambientCaller !== SAFE_DEFAULT_CALLER ? ambientCaller : undefined);
+    if (caller && !caller.trusted && (caller.user_id !== mission.owner_id || caller.user_id !== userId)) {
+      throw new FocusedConsolidationError(
+        `Caller '${caller.user_id}' may not run focused consolidation for mission '${missionId}' owned by '${mission.owner_id}'`,
+        'forbidden',
+      );
     }
 
     const cycleId = nonEmpty(args.cycleId) ?? defaultCycleId(mission.version);

@@ -26,6 +26,7 @@ Env overrides (for testing): KOLEGA_CLI_PY, KOLEGA_STATE_DIR, KATRA_DIR.
 """
 
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
@@ -35,6 +36,7 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 KATRA_DIR = Path(os.environ.get("KATRA_DIR", Path.home() / "Katra-Agentic-Memory"))
 INTEGRATION = KATRA_DIR / "integrations" / "kolega-code"
@@ -269,6 +271,31 @@ def live_runner_test() -> bool:
         return False
 
 
+def _is_safe_admin_url(url: str) -> bool:
+    """Allow the admin key over HTTPS, or plain HTTP only to loopback."""
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if not parsed.hostname:
+        return False
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme != "http":
+        return False
+    host = parsed.hostname.lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _redact(text: str, secret: str) -> str:
+    return text.replace(secret, "[REDACTED]") if secret else text
+
+
 def read_admin_key() -> str:
     """KATRA admin key from the running container (never persisted)."""
     try:
@@ -285,6 +312,10 @@ def record_event(message: str) -> None:
     """Episodic event into Katra so health transitions live in memory."""
     if os.environ.get("KOLEGA_DRY_RUN"):
         log(f"dry-run: would record in Katra: {message[:200]}")
+        return
+    if not _is_safe_admin_url(MCP_ADMIN):
+        log("refusing to send Katra admin key: KATRA_ADMIN_URL must use HTTPS "
+            "or loopback HTTP", "WARN")
         return
     key = read_admin_key()
     if not key:
@@ -305,7 +336,7 @@ def record_event(message: str) -> None:
         urllib.request.urlopen(req, timeout=10)
         log("health transition recorded in Katra")
     except Exception as exc:
-        log(f"could not record event in Katra: {exc}", "WARN")
+        log(f"could not record event in Katra: {_redact(str(exc), key)}", "WARN")
 
 
 def state_hash(results: dict) -> str:

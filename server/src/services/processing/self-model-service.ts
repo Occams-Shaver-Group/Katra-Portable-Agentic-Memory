@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { get_database } from '../../database/connection.js';
+import { escape_regex } from '../../utils/regex-escape.js';
 import { getEpisodicEventManager } from '../memory/episodic-event-manager.js';
 import {
   SELF_MODEL_COLLECTIONS,
@@ -236,7 +237,7 @@ export class SelfModelService {
       // used to ask only for `from_id`, so a `source`/`target` row was
       // invisible to it.
       const currentIds = nodeIdsFor(currentId);
-      const outgoingEdges = (await this.incidentEdges(edgesCollection, currentIds))
+      const outgoingEdges = (await this.incidentEdges(edgesCollection, currentIds, userId))
         .filter((incident) => incident.from !== null && currentIds.includes(incident.from))
         .map((incident) => incident.edge);
 
@@ -258,7 +259,7 @@ export class SelfModelService {
 
       const nextEndpoint = otherEndpoint(selectedEdge, currentId);
       if (!nextEndpoint) break;
-      const nextNode = await this.findNodeById(nodesCollection, nextEndpoint);
+      const nextNode = await this.findNodeById(nodesCollection, nextEndpoint, userId);
       if (!nextNode) break;
 
       const nextName = nextNode.properties?.name || nextNode.id || 'unknown';
@@ -309,10 +310,12 @@ export class SelfModelService {
   private async incidentEdges(
     edgesCollection: Collection,
     nodeIds: string[],
+    userId: string,
     limit = 25,
   ): Promise<Array<{ edge: KnowledgeRelationship; from: string | null; to: string | null }>> {
     const ids = nodeIds.filter((id) => typeof id === 'string' && id.length > 0);
     if (ids.length === 0) return [];
+    const scope = { user_id: userId };
     const found = new Map<string, KnowledgeRelationship>();
     const collect = (docs: unknown[]): void => {
       for (const doc of docs as KnowledgeRelationship[]) {
@@ -323,10 +326,10 @@ export class SelfModelService {
         if (!found.has(key)) found.set(key, doc);
       }
     };
-    collect(await edgesCollection.find({ from_id: { $in: ids } }).limit(limit).toArray());
-    collect(await edgesCollection.find({ to_id: { $in: ids } }).limit(limit).toArray());
-    collect(await edgesCollection.find({ source: { $in: ids } }).limit(limit).toArray());
-    collect(await edgesCollection.find({ target: { $in: ids } }).limit(limit).toArray());
+    collect(await edgesCollection.find({ ...scope, from_id: { $in: ids } }).limit(limit).toArray());
+    collect(await edgesCollection.find({ ...scope, to_id: { $in: ids } }).limit(limit).toArray());
+    collect(await edgesCollection.find({ ...scope, source: { $in: ids } }).limit(limit).toArray());
+    collect(await edgesCollection.find({ ...scope, target: { $in: ids } }).limit(limit).toArray());
     return [...found.values()].map((edge) => ({
       edge,
       ...edgeEndpoints(edge as unknown as Record<string, unknown>),
@@ -334,18 +337,20 @@ export class SelfModelService {
   }
 
   /**
-   * Resolve a node by its graph id. Nodes are keyed by the string `id` (what
-   * every writer stores and every reader looks up); a legacy `_id`-keyed row is
-   * tolerated too, so a walk never dead-ends on an id that exists.
+   * Resolve a node by its graph id, scoped to its owning identity. Nodes are
+   * keyed by the string `id` (what every writer stores and every reader looks
+   * up); a legacy `_id`-keyed row is tolerated too, so a walk never dead-ends
+   * on an id that exists.
    */
-  private async findNodeById(nodesCollection: Collection, id: string): Promise<KnowledgeNode | null> {
+  private async findNodeById(nodesCollection: Collection, id: string, userId: string): Promise<KnowledgeNode | null> {
     if (!id) return null;
-    const byId = (await nodesCollection.findOne({ id })) as unknown as KnowledgeNode | null;
+    const scope = { user_id: userId };
+    const byId = (await nodesCollection.findOne({ ...scope, id })) as unknown as KnowledgeNode | null;
     if (byId) return byId;
-    const byStringId = (await nodesCollection.findOne({ _id: id as unknown as object })) as unknown as KnowledgeNode | null;
+    const byStringId = (await nodesCollection.findOne({ ...scope, _id: id as unknown as object })) as unknown as KnowledgeNode | null;
     if (byStringId) return byStringId;
     if (/^[0-9a-fA-F]{24}$/.test(id)) {
-      const byObjectId = (await nodesCollection.findOne({ _id: new ObjectId(id) as unknown as object })) as unknown as KnowledgeNode | null;
+      const byObjectId = (await nodesCollection.findOne({ ...scope, _id: new ObjectId(id) as unknown as object })) as unknown as KnowledgeNode | null;
       if (byObjectId) return byObjectId;
     }
     return null;
@@ -830,8 +835,12 @@ export class SelfModelService {
 
     // If there are active goals, start from a goal-related node
     let startNode: any[] = [];
-    if (activeGoalTerms.length > 0) {
-      const regex = new RegExp(activeGoalTerms.join('|'), 'i');
+    const safeTerms = (Array.isArray(activeGoalTerms) ? activeGoalTerms : [])
+      .filter((term): term is string => typeof term === 'string' && term.trim().length > 0)
+      .slice(0, 20)
+      .map((term) => escape_regex(term.trim()));
+    if (safeTerms.length > 0) {
+      const regex = new RegExp(safeTerms.join('|'), 'i');
       startNode = await nodesCollection.find({
         user_id: userId,
         $or: [{ name: regex }, { 'properties.name': regex }],
@@ -867,7 +876,7 @@ export class SelfModelService {
     // the imagination engine's distant-association walk is the one that must be
     // cycle-safe, and it is.
     for (let step = 0; step < 5; step++) {
-      const incident = await this.incidentEdges(edgesCollection, nodeIdsFor(currentNodeIdOf(currentNode)));
+      const incident = await this.incidentEdges(edgesCollection, nodeIdsFor(currentNodeIdOf(currentNode)), userId);
       const edges = incident.map((entry) => entry.edge);
 
       if (edges.length === 0) break;
@@ -889,7 +898,7 @@ export class SelfModelService {
 
       const nextId = otherEndpoint(selected.edge, currentNodeIdOf(currentNode));
       if (!nextId) break;
-      const nextNode = await this.findNodeById(nodesCollection, nextId);
+      const nextNode = await this.findNodeById(nodesCollection, nextId, userId);
       if (nextNode) {
         path.push((nextNode as any).name || (nextNode as any).properties?.name || 'unknown');
         currentNode = nextNode;

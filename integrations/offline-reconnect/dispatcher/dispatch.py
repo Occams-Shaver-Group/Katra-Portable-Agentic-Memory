@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -60,8 +62,66 @@ def load_config(path: str | None) -> dict:
     return cfg
 
 
+_FALLBACK_STATE_DIR: Path | None = None
+
+
+def _is_private_owned_dir(d: Path) -> bool:
+    try:
+        st = os.lstat(d)
+    except OSError:
+        return False
+    return (stat.S_ISDIR(st.st_mode)
+            and st.st_uid == os.getuid()
+            and (stat.S_IMODE(st.st_mode) & 0o077) == 0)
+
+
+def _ensure_private_dir(d: Path) -> Path | None:
+    try:
+        if not d.exists():
+            d.mkdir(mode=0o700, parents=True)
+        else:
+            st = os.lstat(d)
+            if (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+                    and (stat.S_IMODE(st.st_mode) & 0o077) != 0):
+                os.chmod(d, 0o700)
+    except OSError:
+        return None
+    return d if _is_private_owned_dir(d) else None
+
+
+def _secure_fallback_dir() -> Path:
+    """Create/locate a private per-user state dir that cannot be hijacked."""
+    global _FALLBACK_STATE_DIR
+    candidates: list[Path] = []
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        base = Path(xdg)
+        try:
+            st = os.lstat(base)
+            if (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+                    and (stat.S_IMODE(st.st_mode) & 0o077) == 0):
+                candidates.append(base / "net-agent")
+        except OSError:
+            pass
+    candidates.append(Path(tempfile.gettempdir()) / ("net-agent-%d" % os.getuid()))
+    for cand in candidates:
+        d = _ensure_private_dir(cand)
+        if d is not None:
+            return d
+    if _FALLBACK_STATE_DIR is not None and _is_private_owned_dir(_FALLBACK_STATE_DIR):
+        return _FALLBACK_STATE_DIR
+    d = Path(tempfile.mkdtemp(prefix="net-agent-%d-" % os.getuid(),
+                              dir=tempfile.gettempdir()))
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
+    _FALLBACK_STATE_DIR = d
+    return d
+
+
 def state_path(cfg: dict, name: str) -> Path:
-    """State location: cfg state_dir if writable, else /tmp fallback."""
+    """State location: cfg state_dir if writable, else a secure user dir."""
     d = Path(cfg["state_dir"])
     try:
         d.mkdir(parents=True, exist_ok=True)
@@ -70,9 +130,7 @@ def state_path(cfg: dict, name: str) -> Path:
         probe.unlink()
         return d / name
     except OSError:
-        d = Path("/tmp/net-agent-%d" % os.getuid())
-        d.mkdir(parents=True, exist_ok=True)
-        return d / name
+        return _secure_fallback_dir() / name
 
 
 LADDER = ["s01_rfkill_recover", "s02_nm_profile_up", "s03_nm_rescan_connect",

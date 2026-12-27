@@ -247,6 +247,12 @@ def share_cognitive_state(client: MCPClient):
 
 # ── Main Loop ──────────────────────────────────────────────────────────────
 
+def _bulletin_log_ref(message: str) -> str:
+    """Opaque log reference for a bulletin: id + size, never its content."""
+    digest = hashlib.sha256(message.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return f"id={digest} chars={len(message)}"
+
+
 def run_once(state: dict):
     client = MCPClient()
     if not client.initialize():
@@ -258,14 +264,14 @@ def run_once(state: dict):
     if kolega_bulletins:
         logger.info(f"Found {len(kolega_bulletins)} new messages for KolegaCode")
         for b in kolega_bulletins:
-            logger.info(f"  → {b[:200]}")
+            logger.info("  → bulletin %s", _bulletin_log_ref(b))
 
     # 2. Check for messages from KolegaCode → OpenCode
     opencode_bulletins = check_for_opencode_messages(client)
     if opencode_bulletins:
         logger.info(f"Found {len(opencode_bulletins)} new messages for OpenCode")
         for b in opencode_bulletins:
-            logger.info(f"  → {b[:200]}")
+            logger.info("  → bulletin %s", _bulletin_log_ref(b))
 
     # 3. Share cognitive state (every 10 cycles)
     cycle = state.get("cycles_since_broadcast", 0)

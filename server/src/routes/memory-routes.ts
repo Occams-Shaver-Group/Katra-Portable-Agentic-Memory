@@ -326,15 +326,22 @@ export const create_memory_routes = (): Hono => {
     /**
      * Repair user_id inconsistencies across collections
      * POST /api/memory/repair/user-ids
+     * Privileged data-repair operation: admin/trusted callers only.
      */
     router.post('/repair/user-ids', async (c) => {
+        if (!getCaller().trusted) {
+            return c.json(
+                { success: false, error: 'Forbidden: admin or trusted caller required' },
+                403,
+            );
+        }
         const parsed = await readJsonBody(c);
         if (!parsed.ok) {
             console.error('❌ User ID repair failed:', parsed.error);
             return c.json({
                 success: false,
                 error: 'User ID repair failed',
-                details: (parsed.error as any).message
+                details: 'Invalid request body'
             }, 500);
         }
         return send(c, await repairUserIds(parsed.body));

@@ -198,12 +198,22 @@ const REASON_NOT_FOUND = 'session not found';
 const REASON_EXPIRED = 'session expired';
 const REASON_REVOKED = 'session revoked';
 const REASON_REPLAY_GUARD_UNAVAILABLE = 'replay guard unavailable';
+const REASON_REENROLL_PROOF_REQUIRED = 'current TOTP code required';
+const REASON_TOO_MANY_ATTEMPTS = 'too many attempts';
+
+/** Bounded TOTP verification failure/lockout policy (per identity). */
+const TOTP_FAILURE_LIMIT = 5;
+const TOTP_FAILURE_WINDOW_MS = 5 * 60_000;
+const TOTP_LOCKOUT_MS = 5 * 60_000;
+const MAX_TRACKED_IDENTITIES = 10_000;
 
 export interface AuthService {
   enrollTotp(op: {
     caller: CallerIdentity;
     identity?: string;
     issuer?: string;
+    /** Current TOTP code from the existing enrollment (required for re-enrollment). */
+    totpCode?: string;
   }): Promise<{
     enrolled: boolean;
     identity: string;
@@ -305,6 +315,55 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
   const store: VaultStore = opts.store ?? createVaultStore();
   const now: () => number = opts.now ?? Date.now;
   const writeAudit = auditWriter(db, auditCollectionName);
+
+  // ── Bounded TOTP verification failure/lockout tracker ────────────────────
+  // Keyed by identity; stale entries are pruned so the map is bounded. A
+  // successful verification clears the identity's failure history.
+  interface AttemptState {
+    failures: number[];
+    lockedUntil: number;
+  }
+  const attempts = new Map<string, AttemptState>();
+
+  function pruneAttempts(nowMs: number): void {
+    for (const [key, state] of attempts) {
+      state.failures = state.failures.filter((t) => nowMs - t < TOTP_FAILURE_WINDOW_MS);
+      if (state.lockedUntil <= nowMs) state.lockedUntil = 0;
+      if (state.failures.length === 0 && state.lockedUntil === 0) attempts.delete(key);
+    }
+    while (attempts.size > MAX_TRACKED_IDENTITIES) {
+      const oldest = attempts.keys().next().value;
+      if (oldest === undefined) break;
+      attempts.delete(oldest);
+    }
+  }
+
+  function lockRemainingMs(identity: string, nowMs: number): number {
+    const state = attempts.get(identity);
+    if (!state) return 0;
+    if (state.lockedUntil > nowMs) return state.lockedUntil - nowMs;
+    state.lockedUntil = 0;
+    state.failures = state.failures.filter((t) => nowMs - t < TOTP_FAILURE_WINDOW_MS);
+    if (state.failures.length === 0) attempts.delete(identity);
+    return 0;
+  }
+
+  function recordFailure(identity: string, nowMs: number): void {
+    const state = attempts.get(identity) ?? { failures: [], lockedUntil: 0 };
+    state.failures = state.failures
+      .filter((t) => nowMs - t < TOTP_FAILURE_WINDOW_MS)
+      .concat(nowMs);
+    if (state.failures.length >= TOTP_FAILURE_LIMIT) {
+      state.lockedUntil = nowMs + TOTP_LOCKOUT_MS;
+      state.failures = [];
+    }
+    attempts.set(identity, state);
+    if (attempts.size > MAX_TRACKED_IDENTITIES) pruneAttempts(nowMs);
+  }
+
+  function clearFailures(identity: string): void {
+    attempts.delete(identity);
+  }
 
   // ── Replay-guard index bootstrap (F9 criterion 8) ───────────────────────
   // The unique sparse index on (identity, last_counter) is what makes a TOTP
@@ -414,10 +473,107 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
         };
       }
 
+      const secretId = `${identity}/${SECRET_NAME}`;
+
+      // Re-enrollment proof of possession: overwriting an existing TOTP
+      // enrollment requires a valid current code from that existing secret.
+      // Without this, anyone who can call enroll (e.g. a compromised client
+      // key or session) could silently replace the second factor.
+      let existingEnrollment: Awaited<ReturnType<VaultStore['getSecretMeta']>>;
+      try {
+        existingEnrollment = await store.getSecretMeta(caller, secretId);
+      } catch (error) {
+        await writeAudit({
+          at,
+          actor,
+          action: 'totp_enroll',
+          secret_id: secretId,
+          outcome: 'error',
+          error: error instanceof Error ? error.message : 'enrollment failed',
+        });
+        throw error;
+      }
+      if (existingEnrollment !== null) {
+        if (lockRemainingMs(identity, now()) > 0) {
+          await writeAudit({
+            at,
+            actor,
+            action: 'totp_enroll',
+            secret_id: secretId,
+            outcome: 'denied',
+            error: REASON_TOO_MANY_ATTEMPTS,
+          });
+          return {
+            enrolled: false,
+            identity,
+            otpauth_uri: null,
+            secret_id: null,
+            reason: REASON_TOO_MANY_ATTEMPTS,
+          };
+        }
+        const proofCode = typeof op.totpCode === 'string' ? op.totpCode.trim() : '';
+        if (proofCode.length === 0) {
+          await writeAudit({
+            at,
+            actor,
+            action: 'totp_enroll',
+            secret_id: secretId,
+            outcome: 'denied',
+            error: REASON_REENROLL_PROOF_REQUIRED,
+          });
+          return {
+            enrolled: false,
+            identity,
+            otpauth_uri: null,
+            secret_id: null,
+            reason: REASON_REENROLL_PROOF_REQUIRED,
+          };
+        }
+        let existingSecret: string;
+        try {
+          existingSecret = await store.openSecretValue(caller, secretId);
+        } catch {
+          await writeAudit({
+            at,
+            actor,
+            action: 'totp_enroll',
+            secret_id: secretId,
+            outcome: 'denied',
+            error: REASON_INVALID_CODE,
+          });
+          return {
+            enrolled: false,
+            identity,
+            otpauth_uri: null,
+            secret_id: null,
+            reason: REASON_INVALID_CODE,
+          };
+        }
+        const proof = verifyTotp(existingSecret, proofCode, { time: now() / 1000 });
+        if (!proof.ok) {
+          recordFailure(identity, now());
+          await writeAudit({
+            at,
+            actor,
+            action: 'totp_enroll',
+            secret_id: secretId,
+            outcome: 'denied',
+            error: REASON_INVALID_CODE,
+          });
+          return {
+            enrolled: false,
+            identity,
+            otpauth_uri: null,
+            secret_id: null,
+            reason: REASON_INVALID_CODE,
+          };
+        }
+        clearFailures(identity);
+      }
+
       // Fresh secret, sealed via the F2 store (scope private → the identity's
       // own partition; upsert overwrite = re-enrollment with a NEW secret).
       const secret = generateTotpSecret();
-      const secretId = `${identity}/${SECRET_NAME}`;
       try {
         await store.putSecret({
           caller,
@@ -496,6 +652,24 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
           reason: REASON_OPERATOR_ONLY,
         };
       }
+      // Lockout check BEFORE opening the secret or verifying a code: a locked
+      // identity gets the same static refusal even with a correct code.
+      if (lockRemainingMs(identity, now()) > 0) {
+        await writeAudit({
+          at,
+          actor,
+          action: 'session_issue',
+          secret_id: secretId,
+          outcome: 'denied',
+          error: REASON_TOO_MANY_ATTEMPTS,
+        });
+        return {
+          issued: false,
+          token: null,
+          expires_at: null,
+          reason: REASON_TOO_MANY_ATTEMPTS,
+        };
+      }
       const code = typeof op.totpCode === 'string' ? op.totpCode.trim() : '';
       let secret: string;
       try {
@@ -529,6 +703,7 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
         throw error;
       }
       if (code.length === 0) {
+        recordFailure(identity, now());
         await writeAudit({
           at,
           actor,
@@ -549,6 +724,7 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
       // doc and no check-then-act race.
       const verified = verifyTotp(secret, code, { time: now() / 1000 });
       if (!verified.ok) {
+        recordFailure(identity, now());
         await writeAudit({
           at,
           actor,
@@ -611,6 +787,7 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
             (error as { code?: unknown }).code === 11000) ||
           (error instanceof Error && error.message.includes('E11000'));
         if (isDuplicate) {
+          recordFailure(identity, now());
           await writeAudit({
             at,
             actor,
@@ -631,6 +808,7 @@ export function createAuthService(opts: AuthServiceOptions = {}): AuthService {
         });
         throw error;
       }
+      clearFailures(identity);
       await writeAudit({
         at,
         actor,

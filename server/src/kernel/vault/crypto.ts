@@ -38,6 +38,7 @@ import {
 const ALG = 'aes-256-gcm';
 const KEY_BYTES = 32; // AES-256 / DEK length
 const IV_BYTES = 12; // GCM standard nonce length
+const TAG_BYTES = 16; // GCM standard authentication tag length (128 bits)
 const KEK_INFO_PREFIX = 'vault:';
 const DEFAULT_KEK_VERSION = 1;
 const MASTER_KEY_HEX_RE = /^[0-9a-f]{64}$/i;
@@ -64,10 +65,16 @@ function vaultError(reason: string): Error {
 
 /** Encrypt `plain` with a 32-byte key; fresh random IV per call. */
 function encryptWithKey(plain: Buffer, key: Buffer): GcmParts {
+  if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) {
+    throw vaultError('encryption failed (invalid key length)');
+  }
   const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv(ALG, key, iv);
+  const cipher = createCipheriv(ALG, key, iv, { authTagLength: TAG_BYTES });
   const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
+  if (tag.length !== TAG_BYTES) {
+    throw vaultError('encryption failed (invalid auth tag length)');
+  }
   return {
     iv: iv.toString('base64'),
     tag: tag.toString('base64'),
@@ -77,15 +84,26 @@ function encryptWithKey(plain: Buffer, key: Buffer): GcmParts {
 
 /**
  * Decrypt `parts` with a 32-byte key. Any GCM authentication failure,
- * malformed base64, or missing field throws a vault error — never returns
- * garbage.
+ * malformed base64, missing field, or invalid IV/tag length throws a vault
+ * error — never returns garbage.
  */
 function decryptWithKey(parts: GcmParts, key: Buffer): Buffer {
   try {
+    if (!Buffer.isBuffer(key) || key.length !== KEY_BYTES) {
+      throw vaultError('decryption failed (invalid key length)');
+    }
     const iv = Buffer.from(parts.iv, 'base64');
     const tag = Buffer.from(parts.tag, 'base64');
     const ciphertext = Buffer.from(parts.ciphertext, 'base64');
-    const decipher = createDecipheriv(ALG, key, iv);
+    if (iv.length !== IV_BYTES) {
+      throw vaultError('decryption failed (invalid iv length)');
+    }
+    if (tag.length !== TAG_BYTES) {
+      throw vaultError('decryption failed (invalid auth tag length)');
+    }
+    const decipher = createDecipheriv(ALG, key, iv, {
+      authTagLength: TAG_BYTES,
+    });
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {

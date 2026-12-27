@@ -37,16 +37,25 @@ WORKDIR /app
 COPY server/package*.json ./
 RUN npm install --production && npm cache clean --force
 
+# Create runtime dirs and hand /app to the unprivileged node user (uid 1000).
+RUN mkdir -p /app/exports /app/skills \
+  && chown -R node:node /app
+
+# Copy built artifacts from builder stage
+COPY --from=builder --chown=node:node /app/build ./build
+
+# Copy dashboard (static HTML)
+COPY --chown=node:node dashboard/ ./dashboard/
+
+# Drop root before running the app and the model pre-download so the
+# transformers cache under node_modules/.cache is readable/writable by the
+# runtime user.
+USER node
+
 # Pre-download the embedding model (~80MB) so it's baked into the image.
 # Without this, the model downloads at first startup which can timeout or fail
 # on slow connections, leaving embeddings permanently disabled.
 RUN node -e "const{ pipeline }=require('@xenova/transformers');(async()=>{await pipeline('feature-extraction','Xenova/all-MiniLM-L6-v2');console.log('Model cached');})().catch(e=>{console.warn('Model pre-download failed (non-fatal):',e.message);process.exit(0);})"
-
-# Copy built artifacts from builder stage
-COPY --from=builder /app/build ./build
-
-# Copy dashboard (static HTML)
-COPY dashboard/ ./dashboard/
 
 # Expose ports: MCP (3100) + Admin API (9002)
 EXPOSE 3100 9002

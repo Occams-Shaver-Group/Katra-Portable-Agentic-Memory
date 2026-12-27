@@ -568,7 +568,7 @@ export class SleepConsolidationService {
     // Active entities (from knowledge_nodes updated in period)
     assertVaultCollectionAllowed('knowledge_nodes', 'sleep-consolidation-service:gatherData');
     const entities = await db.collection('knowledge_nodes')
-      .find({ updated_at: { $gte: from, $lte: to } })
+      .find({ user_id: userId, updated_at: { $gte: from, $lte: to } })
       .limit(50)
       .toArray();
 

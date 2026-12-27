@@ -27,6 +27,34 @@ export interface DispatchContext extends ExtractionContext {
   priority?: 'high' | 'normal' | 'low';
 }
 
+
+const RESERVED_EVENT_CONTENT_KEYS = new Set([
+  'description',
+  'entities_involved',
+  'confidence',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+/**
+ * Whitelist-safe event metadata: drops reserved content fields (so LLM-supplied
+ * metadata can never override the event's description/entities/confidence) and
+ * prototype-pollution keys, keeping only plain identifier-named data fields.
+ */
+function sanitizeEventMetadata(metadata: unknown): Record<string, any> {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return {};
+  const safe: Record<string, any> = {};
+  for (const [key, value] of Object.entries(metadata as Record<string, unknown>)) {
+    if (RESERVED_EVENT_CONTENT_KEYS.has(key)) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) continue;
+    if (Object.hasOwn(Object.prototype, key)) continue;
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+    safe[key] = value;
+  }
+  return safe;
+}
+
 class DispatchService {
   private memory_manager = MemoryManager.get_instance();
 
@@ -177,11 +205,11 @@ class DispatchService {
             shared_id: (context as any).shared_id,
             timestamp: event.timestamp,
             content: {
-              description: event.description,
-              entities_involved: event.entities_involved,
-              confidence: event.confidence,
-              ...event.metadata
-            }
+            ...sanitizeEventMetadata(event.metadata),
+            description: event.description,
+            entities_involved: event.entities_involved,
+            confidence: event.confidence,
+          }
           };
 
           await this.memory_manager.store_event(event_data);
@@ -487,10 +515,10 @@ class DispatchService {
           user_id: context.user_id,
           timestamp: event.timestamp,
           content: {
+            ...sanitizeEventMetadata(event.metadata),
             description: event.description,
             entities_involved: event.entities_involved,
             confidence: event.confidence,
-            ...event.metadata
           }
         };
 
@@ -796,10 +824,10 @@ class DispatchService {
                   user_id: context.user_id,
                   timestamp: event.timestamp || context.timestamp,
                   content: {
+                    ...sanitizeEventMetadata(event.metadata),
                     description: event.description,
                     entities_involved: event.entities_involved,
                     confidence: event.confidence,
-                    ...event.metadata
                   }
                 };
 

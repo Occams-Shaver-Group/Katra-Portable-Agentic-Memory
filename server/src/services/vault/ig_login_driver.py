@@ -12,10 +12,17 @@ Usage:
     IG_DRIVER_TOKEN=<secret> [IG_DRIVER_PORT=8751] \
         python3 ig_login_driver.py
 
+Security: this server carries the Instagram password and driver token over
+plaintext HTTP, so it only binds to loopback addresses (127.0.0.1 / ::1 /
+localhost). For remote access, keep it on loopback and tunnel or front it
+with a TLS-terminating proxy.
+
 Requires: pip install instagrapi
 """
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import os
 import sys
@@ -25,8 +32,45 @@ BIND = os.environ.get("IG_DRIVER_BIND", "127.0.0.1")
 PORT = int(os.environ.get("IG_DRIVER_PORT", "8751"))
 TOKEN = os.environ.get("IG_DRIVER_TOKEN", "").strip()
 
+
+def is_loopback_bind(host: str) -> bool:
+    """True only for loopback hosts — plain HTTP is never exposed remotely."""
+    if not isinstance(host, str):
+        return False
+    host = host.strip()
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_bind(host: str) -> str:
+    if not is_loopback_bind(host):
+        raise ValueError(
+            f"refusing to bind to non-loopback address {host!r}: the Instagram "
+            "password and driver token travel over plaintext HTTP; bind to a "
+            "loopback address and use a local tunnel or TLS proxy instead"
+        )
+    return host
+
+
 if not TOKEN:
     print("ig_login_driver: IG_DRIVER_TOKEN is required (refusing to start)", file=sys.stderr)
+    sys.exit(1)
+
+if not is_loopback_bind(BIND):
+    print(
+        f"ig_login_driver: refusing to bind to non-loopback address {BIND!r}: "
+        "the Instagram password and driver token travel over plaintext HTTP; "
+        "bind to a loopback address and use a local tunnel or TLS proxy instead",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
 try:
@@ -136,7 +180,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not found"})
             return
         auth = self.headers.get("Authorization", "")
-        if auth != f"Bearer {TOKEN}":
+        expected = f"Bearer {TOKEN}"
+        if not hmac.compare_digest(
+            auth.encode("utf-8", "replace"), expected.encode("utf-8")
+        ):
             self._send(401, {"ok": False, "error": "unauthorized"})
             return
         try:
@@ -195,6 +242,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    try:
+        validate_bind(BIND)
+    except ValueError as exc:
+        print(f"ig_login_driver: {exc}", file=sys.stderr)
+        return 2
     server = ThreadingHTTPServer((BIND, PORT), Handler)
     print(f"ig_login_driver: listening on {BIND}:{PORT}", file=sys.stderr)
     server.serve_forever()

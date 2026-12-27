@@ -366,7 +366,7 @@ describe('updatePersonalityConfig', () => {
   it('flag OFF: upserts the legacy global record and creates no identity document', async () => {
     const db = FAKE_DB.asDb();
 
-    const resolved = await updatePersonalityConfig(db, 'agent-a', VALID_PATCH, untrusted('agent-a'));
+    const resolved = await updatePersonalityConfig(db, 'agent-a', VALID_PATCH, TRUSTED);
 
     expect(settings().docs.map((d) => d.key)).toEqual([LEGACY_KEY]);
     const doc = settings().docs[0];
@@ -385,7 +385,7 @@ describe('updatePersonalityConfig', () => {
   it('flag OFF: updates an existing legacy record in place', async () => {
     settings().docs.push(structuredClone(LEGACY_DOC));
 
-    await updatePersonalityConfig(FAKE_DB.asDb(), 'agent-a', VALID_PATCH, untrusted('agent-a'));
+    await updatePersonalityConfig(FAKE_DB.asDb(), 'agent-a', VALID_PATCH, TRUSTED);
 
     expect(settings().docs).toHaveLength(1);
     expect(settings().docs[0].personality).toBe('analyst');
@@ -393,7 +393,7 @@ describe('updatePersonalityConfig', () => {
   });
 
   it('flag OFF: writes exactly the pre-iteration document shape (no new fields, Date timestamp)', async () => {
-    await updatePersonalityConfig(FAKE_DB.asDb(), 'agent-a', VALID_PATCH, untrusted('agent-a'));
+    await updatePersonalityConfig(FAKE_DB.asDb(), 'agent-a', VALID_PATCH, TRUSTED);
 
     const doc = settings().docs[0];
     expect(Object.keys(doc).sort()).toEqual(
@@ -407,7 +407,7 @@ describe('updatePersonalityConfig', () => {
       FAKE_DB.asDb(),
       'agent-a',
       { personality: 'balanced', source_weights: {}, scoring: {} },
-      untrusted('agent-a'),
+      TRUSTED,
     );
 
     expect(Object.keys(settings().docs[0]).sort()).toEqual(
@@ -422,7 +422,7 @@ describe('updatePersonalityConfig', () => {
       FAKE_DB.asDb(),
       'agent-a',
       { personality: 'analyst', source_weights: {}, scoring: {} },
-      untrusted('agent-a'),
+      TRUSTED,
     );
 
     expect(settings().docs[0].max_context_tokens).toBe(8000);

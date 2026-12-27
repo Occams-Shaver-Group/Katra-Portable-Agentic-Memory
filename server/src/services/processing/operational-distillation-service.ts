@@ -8,6 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { getCaller, SAFE_DEFAULT_CALLER } from '../../kernel/auth/caller-identity.js';
 import { SelfModelService } from './self-model-service.js';
 import { getEpisodicEventManager } from '../memory/episodic-event-manager.js';
 import { SkillSynthesisService } from './skill-synthesis-service.js';
@@ -41,7 +42,24 @@ function sequenceToTitle(sequence: string[]): string {
 export class OperationalDistillationService {
   private static instance: OperationalDistillationService | null = null;
 
-  private candidates: Map<string, CandidateSkillSpec> = new Map();
+  private candidatesByUser: Map<string, Map<string, CandidateSkillSpec>> = new Map();
+
+  private candidatesFor(userId: string): Map<string, CandidateSkillSpec> {
+    let map = this.candidatesByUser.get(userId);
+    if (!map) {
+      map = new Map();
+      this.candidatesByUser.set(userId, map);
+    }
+    return map;
+  }
+
+  private resolveCandidateIdentity(userId?: string): string {
+    const provided = typeof userId === 'string' && userId.trim().length > 0 ? userId.trim() : undefined;
+    if (provided) return provided;
+    const caller = getCaller();
+    if (caller !== SAFE_DEFAULT_CALLER) return caller.user_id;
+    return 'default';
+  }
 
   private constructor() {}
 
@@ -120,6 +138,7 @@ export class OperationalDistillationService {
       // Find events that look like tool calls
       // These could be stored with event_type 'tool_call' or 'conversation' with tool-call content
       const toolCallEvents = await collection.find({
+        user_id: options.userId,
         $or: [
           { event_type: 'tool_call' },
           { 'content.role': 'tool' },
@@ -224,22 +243,24 @@ export class OperationalDistillationService {
         auto_promote: group.count >= 5 && avgSuccessRate >= 0.6,
       };
 
-      // Store in-memory (dedup by name)
-      const existing = this.candidates.get(slug);
+      // Store in-memory per identity (dedup by name)
+      const identityCandidates = this.candidatesFor(options.userId);
+      const existing = identityCandidates.get(slug);
       if (existing) {
         // Merge: update counts
         existing.observation_count = Math.max(existing.observation_count, group.count);
         existing.source_session_ids = [...new Set([...existing.source_session_ids, ...Array.from(group.sessions)])];
         if (group.lastObserved > existing.last_observed) existing.last_observed = group.lastObserved;
       } else {
-        this.candidates.set(slug, spec);
+        identityCandidates.set(slug, spec);
         newCandidates.push(spec);
       }
     }
 
     // 4. Auto-synthesize candidates
+    const identityCandidates = this.candidatesFor(options.userId);
     if (autoSynthesize) {
-      for (const candidate of this.candidates.values()) {
+      for (const candidate of identityCandidates.values()) {
         // Only synthesize candidates that haven't been synthesized yet
         // (we infer this from whether a SKILL.md already exists for this name)
         try {
@@ -260,7 +281,7 @@ export class OperationalDistillationService {
     }
 
     // 5. Promote candidates (auto_promote)
-    for (const candidate of this.candidates.values()) {
+    for (const candidate of identityCandidates.values()) {
       if (candidate.auto_promote) {
         // The promoteCandidate method updates in-memory state
         // The actual skill file promotion happens via SkillLoaderService
@@ -279,22 +300,24 @@ export class OperationalDistillationService {
     }
 
     return {
-      candidates_found: this.candidates.size,
+      candidates_found: identityCandidates.size,
       skills_synthesized: skillsSynthesized,
       skills_promoted: skillsPromoted,
-      candidates: Array.from(this.candidates.values()),
+      candidates: Array.from(identityCandidates.values()),
       errors,
     };
   }
 
-  /** Return all in-memory candidate specs */
-  getCandidates(): CandidateSkillSpec[] {
-    return Array.from(this.candidates.values());
+  /** Return in-memory candidate specs for one identity (caller by default). */
+  getCandidates(userId?: string): CandidateSkillSpec[] {
+    const identity = this.resolveCandidateIdentity(userId);
+    return Array.from(this.candidatesFor(identity).values());
   }
 
-  /** Promote a specific candidate by name */
-  promoteCandidate(name: string): boolean {
-    const candidate = this.candidates.get(name);
+  /** Promote a specific candidate by name for one identity */
+  promoteCandidate(name: string, userId?: string): boolean {
+    const identity = this.resolveCandidateIdentity(userId);
+    const candidate = this.candidatesFor(identity).get(name);
     if (!candidate) return false;
     candidate.auto_promote = true;
 

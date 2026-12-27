@@ -87,7 +87,7 @@ class ExtractionService {
   ): Promise<ExtractionResult> {
     const start_time = Date.now();
     
-    console.log(`🔍 ExtractionService: Processing text: "${input_text.substring(0, 100)}..."`);
+    console.log(`🔍 ExtractionService: Processing ${input_text.length} chars (session ${context.session_id})`);
     
     // Skip extraction for short or low-value messages
     if (input_text.length < 50) {
@@ -602,7 +602,7 @@ class ExtractionService {
     context: ExtractionContext, 
     start_time: number
   ): ExtractionResult {
-    console.log(`🔧 Creating fallback extraction for: "${input_text.substring(0, 50)}..."`);
+    console.log(`🔧 Creating fallback extraction (${input_text.length} chars)`);
     
     const entities: ExtractedEntity[] = [];
     const relationships: ExtractedRelationship[] = [];

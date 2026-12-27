@@ -686,7 +686,13 @@ export async function executePermittedTest(
       { mission_authority: String(mission.authority_class ?? '') || null, ranked },
     );
   }
-  const required = args.authorityRequired ?? test.authority_required;
+  const callerRequired = asAuthorityClass(args.authorityRequired);
+  const testRequired = test.authority_required;
+  // A caller-supplied authority class may RAISE the bar but never lower the
+  // test's own requirement (or the mission's gate).
+  const required = callerRequired && authorityRank(callerRequired) > authorityRank(testRequired)
+    ? callerRequired
+    : testRequired;
   if (!authorityPermits(mission.authority_class, required)) {
     return refuse(
       'authority_exceeded',

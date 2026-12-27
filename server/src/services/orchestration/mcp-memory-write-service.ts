@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { get_database, is_database_connected } from '../../database/connection.js';
 import { getCaller } from '../../utils/caller-identity.js';
 import { resolveWriteScope } from '../memory/write-scope-policy.js';
+import { buildScopeFilter } from '../memory/memory-scope-service.js';
 import { getEpisodicEventManager } from '../memory/episodic-event-manager.js';
 import { embeddingService } from '../infrastructure/embedding-service.js';
 import { stableContentHash } from '../infrastructure/content-hash-utils.js';
@@ -257,8 +258,15 @@ export async function handleRetractMemory(args: unknown): Promise<TextContent[]>
     return [{ type: 'text', text: `❌ Invalid memory_id format: "${input.memory_id}". Must be a valid MongoDB ObjectId.` }];
   }
 
+  // Ownership/scope guard: trusted callers may retract any memory; untrusted
+  // callers are scoped to their own (or the configured shared) memory.
+  const caller = getCaller();
+  const ownershipFilter = caller.trusted
+    ? {}
+    : await buildScopeFilter(caller.user_id);
+
   const result = await db.collection('semantic_facts').findOneAndUpdate(
-    { _id: docId },
+    { _id: docId, ...ownershipFilter },
     {
       $set: {
         status: 'retracted',

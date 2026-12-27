@@ -9,6 +9,7 @@
 // feat/cognitive-control-local.
 import { randomUUID } from 'node:crypto';
 import type { Db } from 'mongodb';
+import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { COLLECTIONS } from './collections.js';
 import { generateWorkItems, type ExtraWorkItem } from './work-item-generator.js';
 import { scorePriority, type ScoredItem } from './priority-scorer.js';
@@ -85,8 +86,26 @@ export class SchedulerService {
     return stored;
   }
 
-  async listQueue(missionId?: string): Promise<CognitiveWorkItem[]> {
-    const filter: Record<string, unknown> = missionId ? { mission_id: missionId } : {};
+  async listQueue(missionId?: string, caller?: CallerIdentity): Promise<CognitiveWorkItem[]> {
+    let filter: Record<string, unknown>;
+    if (missionId) {
+      filter = { mission_id: missionId };
+    } else if (caller?.trusted) {
+      filter = {};
+    } else if (caller) {
+      const states = (await this.db
+        .collection(COLLECTIONS.missionStates)
+        .find({}, { projection: { mission_id: 1, owner_id: 1, shared_id: 1 } })
+        .toArray()) as Array<Record<string, unknown>>;
+      const visibleMissionIds = states
+        .filter(row => row.owner_id === caller.user_id || Boolean(row.shared_id))
+        .map(row => String(row.mission_id ?? ''))
+        .filter(id => id.length > 0);
+      if (visibleMissionIds.length === 0) return [];
+      filter = { mission_id: { $in: visibleMissionIds } };
+    } else {
+      return [];
+    }
     return this.items()
       .find(filter, { projection: { _id: 0 } })
       .sort({ updated_at: -1 })

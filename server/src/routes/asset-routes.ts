@@ -6,12 +6,26 @@
  */
 
 import { Hono } from 'hono';
+import * as fs from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { s3_asset_service } from '../kernel/storage/s3-asset-service.js';
 import { insert_asset_upload_event } from '../kernel/storage/asset-memory-service.js';
 import { v4 as uuidv4 } from 'uuid';
 import { generateContentHash } from '../kernel/util/content-hash-utils.js';
 import { createKatraAuthMiddleware } from '../middleware/katra-auth.js';
 import { createAssetUploadUrl } from '../services/orchestration/asset-routes-service.js';
+
+const DEFAULT_UPLOAD_ROOT = '/workspace/uploads';
+
+function getUploadRoot(): string {
+    const configured = process.env.KATRA_WORKSPACE_UPLOAD_DIR || process.env.KATRA_UPLOAD_DIR;
+    return resolvePath(configured && configured.trim() ? configured.trim() : DEFAULT_UPLOAD_ROOT);
+}
+
+function isPathInside(root: string, target: string): boolean {
+    const rel = relative(root, target);
+    return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
 
 /**
  * Create asset management routes
@@ -176,22 +190,93 @@ export function create_assets_routes(): Hono {
                 }, 400);
             }
 
-            // Fetch file content from MinIO
+            // Validate subdir before touching the filesystem: reject traversal,
+            // absolute paths and NUL bytes.
+            const uploadRoot = getUploadRoot();
+            if (
+                typeof subdir !== 'string' ||
+                subdir.includes('\0') ||
+                isAbsolute(subdir) ||
+                subdir.replace(/\\/g, '/').split('/').some((segment) => segment === '..')
+            ) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid subdir: path traversal is not allowed'
+                }, 400);
+            }
+            const targetDir = subdir ? resolvePath(uploadRoot, subdir) : uploadRoot;
+            if (!isPathInside(uploadRoot, targetDir)) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid subdir: path traversal is not allowed'
+                }, 400);
+            }
+
+            // Fetch file content from MinIO (ownership enforced in service)
             const { buffer, filename } = await s3_asset_service.get_file_content(asset_id);
 
-            // Determine target directory
-            const fs = await import('fs');
-            const path = await import('path');
-            const targetDir = subdir
-                ? `/workspace/uploads/${subdir}`
-                : '/workspace/uploads';
+            // Filename from asset metadata must be a plain basename (no traversal)
+            if (
+                typeof filename !== 'string' ||
+                filename.length === 0 ||
+                filename.includes('\0') ||
+                filename.includes('/') ||
+                filename.includes('\\') ||
+                filename === '.' ||
+                filename === '..' ||
+                basename(filename) !== filename
+            ) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid asset filename'
+                }, 400);
+            }
 
-            // Ensure target directory exists
+            // Ensure the upload root exists and every existing ancestor resolves
+            // inside the real upload root (blocks symlink escapes).
+            fs.mkdirSync(uploadRoot, { recursive: true });
+            const uploadRootReal = fs.realpathSync(uploadRoot);
+            let probe = targetDir;
+            while (!fs.existsSync(probe)) {
+                const parent = dirname(probe);
+                if (parent === probe) break;
+                probe = parent;
+            }
+            if (!isPathInside(uploadRootReal, fs.realpathSync(probe))) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid subdir: path traversal is not allowed'
+                }, 400);
+            }
             fs.mkdirSync(targetDir, { recursive: true });
+            const targetDirReal = fs.realpathSync(targetDir);
+            if (!isPathInside(uploadRootReal, targetDirReal)) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid subdir: path traversal is not allowed'
+                }, 400);
+            }
 
-            // Write the file
-            const targetPath = path.join(targetDir, filename);
-            fs.writeFileSync(targetPath, buffer);
+            // Write the file, refusing symlink targets that could escape the root.
+            const targetPath = join(targetDir, filename);
+            if (!isPathInside(targetDir, targetPath) || !isPathInside(uploadRootReal, targetDirReal)) {
+                return c.json({
+                    success: false,
+                    error: 'Invalid target path'
+                }, 400);
+            }
+            try {
+                const existing = fs.lstatSync(targetPath);
+                if (existing.isSymbolicLink() || existing.isDirectory()) {
+                    return c.json({
+                        success: false,
+                        error: 'Invalid target path'
+                    }, 400);
+                }
+            } catch (statError: any) {
+                if (statError?.code !== 'ENOENT') throw statError;
+            }
+            fs.writeFileSync(targetPath, buffer, { mode: 0o600 });
 
             console.log(`📥 Asset downloaded to workspace: ${targetPath} (${buffer.length} bytes)`);
 

@@ -45,7 +45,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { generateContentHash, generateIdempotencyKey } from '../infrastructure/content-hash-utils.js';
 import { buildScopeFilter, DEFAULT_USER_ID } from '../memory/memory-scope-service.js';
 import { resolveWriteScope } from '../memory/write-scope-policy.js';
-import type { CallerIdentity } from '../../kernel/auth/caller-identity.js';
+import { resolveUserId, type CallerIdentity } from '../../kernel/auth/caller-identity.js';
 
 /** Result envelope returned by every service function (status + response body). */
 export interface MemoryRouteResult<T = any> {
@@ -56,6 +56,13 @@ export interface MemoryRouteResult<T = any> {
 export type MemoryRouteQuery = Record<string, string | undefined>;
 
 const reply = <T = any>(body: T, status = 200): MemoryRouteResult<T> => ({ status, body });
+
+/** Parse and bound a caller-supplied limit to [1, max] (fallback on invalid input). */
+const parseBoundedLimit = (raw: unknown, fallback: number, max: number): number => {
+    const parsed = typeof raw === 'number' ? Math.floor(raw) : parseInt(String(raw ?? ''), 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+    return Math.min(parsed, max);
+};
 
 const DEBUG_ENDPOINTS_ENABLED = process.env.KATRA_ENABLE_DEBUG_ENDPOINTS === 'true';
 
@@ -184,7 +191,7 @@ export async function addWorkingMemory(body: any, userId: string = DEFAULT_USER_
  */
 export async function getWorkingMemory(session_id: string, query: MemoryRouteQuery = {}, userId: string = DEFAULT_USER_ID): Promise<MemoryRouteResult> {
     try {
-        const limit = parseInt(query.limit || '20');
+        const limit = parseBoundedLimit(query.limit, 20, 100);
 
         const items = await working_memory_service.get_session_memory(userId, session_id, limit);
 
@@ -482,14 +489,20 @@ export async function storeEpisodicEvent(caller: CallerIdentity, body: any): Pro
  */
 export async function searchEpisodicEvents(body: any): Promise<MemoryRouteResult> {
     try {
-        const { user_id, query, limit = 20 } = body;
+        const { user_id: requestedUserId, query: rawQuery, limit: rawLimit = 20 } = body ?? {};
+        const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
 
-        if (!user_id || !query) {
+        if (!requestedUserId || !query) {
             return reply({
                 success: false,
                 error: 'Missing required fields: user_id, query'
             }, 400);
         }
+
+        // Caller-bound identity: untrusted callers may only search their own
+        // events; trusted callers may name another user_id.
+        const user_id = resolveUserId(requestedUserId);
+        const limit = parseBoundedLimit(rawLimit, 20, 100);
 
         const db = get_database();
         let results: any[] = [];
@@ -511,21 +524,25 @@ export async function searchEpisodicEvents(body: any): Promise<MemoryRouteResult
         // Fallback to regex if text search returns nothing or is unavailable
         if (results.length === 0) {
             const safeQuery = query.slice(0, 200);
-            const escapedTerms = safeQuery.split(/\s+/).slice(0, 10).map(escape_regex);
-            const query_regex = new RegExp(escapedTerms.join('|'), 'i');
+            const escapedTerms = safeQuery.split(/\s+/).filter(Boolean).slice(0, 10).map(escape_regex);
+            if (escapedTerms.length === 0) {
+                results = [];
+            } else {
+                const query_regex = new RegExp(escapedTerms.join('|'), 'i');
 
-            results = await db.collection('episodic_events')
-                .find({
-                    user_id,
-                    $or: [
-                        { content: query_regex },
-                        { 'content.message': query_regex },
-                        { event_type: query_regex }
-                    ]
-                })
-                .sort({ timestamp: -1 })
-                .limit(limit)
-                .toArray();
+                results = await db.collection('episodic_events')
+                    .find({
+                        user_id,
+                        $or: [
+                            { content: query_regex },
+                            { 'content.message': query_regex },
+                            { event_type: query_regex }
+                        ]
+                    })
+                    .sort({ timestamp: -1 })
+                    .limit(limit)
+                    .toArray();
+            }
         }
 
         return reply({
@@ -560,7 +577,7 @@ export async function queryEpisodicEvents(caller: CallerIdentity, query: MemoryR
         const user_id = caller.trusted ? requested : caller.user_id;
         const from_str = query.from;
         const to_str = query.to;
-        const limit = parseInt(query.limit || '50');
+        const limit = parseBoundedLimit(query.limit, 50, 200);
         const event_type = query.event_type;
         const role = query.role as 'user' | 'assistant' | undefined;
 
@@ -768,7 +785,7 @@ export async function getTimeBlockSummaries(query: MemoryRouteQuery = {}, userId
         const from_str = query.from;
         const to_str = query.to;
         const block_type = query.block_type as 'day' | 'week' | 'month' | undefined;
-        const limit = parseInt(query.limit || '20');
+        const limit = parseBoundedLimit(query.limit, 20, 100);
 
         if (!user_id) {
             return reply({
@@ -873,8 +890,12 @@ export async function detectTemporalPatterns(body: any): Promise<MemoryRouteResu
  * Comprehensive memory system demonstration
  * POST /api/memory/demo/complete
  */
-export async function runCompleteDemo(body: any, requestUrl: string): Promise<MemoryRouteResult> {
+export async function runCompleteDemo(body: any, _requestUrl?: string): Promise<MemoryRouteResult> {
     try {
+        // The previous implementation built outbound fetch URLs from the
+        // request Host header (SSRF). The demo now calls the in-process
+        // services directly and never trusts requestUrl/Host for networking.
+        void _requestUrl;
         if (!DEBUG_ENDPOINTS_ENABLED) {
             return reply(debugDisabledResponse(), 403);
         }
@@ -925,46 +946,38 @@ export async function runCompleteDemo(body: any, requestUrl: string): Promise<Me
             confidence: 0.8
         };
 
-        // Step 4: Synthesize context (using placeholder)
-        const synthesis_response = await fetch(`${requestUrl.replace('/demo/complete', '/synthesize')}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                user_id,
-                session_id,
-                query: message,
-                context_type: 'analytical'
-            })
+        // Step 4: Synthesize context in-process (no Host-derived outbound URL)
+        const synthesis_response = await synthesizeMemoryContext({
+            user_id,
+            session_id,
+            query: message,
+            context_type: 'analytical'
         });
 
-        const enhanced_context = synthesis_response.ok ?
-            await synthesis_response.json() :
+        const enhanced_context = synthesis_response.status === 200 ?
+            synthesis_response.body :
             { enhanced_context: null };
 
-        // Step 5: Process feedback (simulated positive interaction)
-        const feedback_response = await fetch(`${requestUrl.replace('/demo/complete', '/feedback/interaction')}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                user_input: message,
-                agent_response: 'Based on your interest in machine learning algorithms, I can help you explore various approaches...',
-                context_data: {
-                    user_id,
-                    session_id,
-                    episodic_count: 1,
-                    semantic_count: 0,
-                    synthesis_confidence: 0.6
-                },
-                user_feedback: {
-                    rating: 5,
-                    relevance: 5,
-                    type: 'positive'
-                }
-            })
+        // Step 5: Process feedback in-process (no Host-derived outbound URL)
+        const feedback_response = await processInteractionFeedback({
+            user_input: message,
+            agent_response: 'Based on your interest in machine learning algorithms, I can help you explore various approaches...',
+            context_data: {
+                user_id,
+                session_id,
+                episodic_count: 1,
+                semantic_count: 0,
+                synthesis_confidence: 0.6
+            },
+            user_feedback: {
+                rating: 5,
+                relevance: 5,
+                type: 'positive'
+            }
         });
 
-        const feedback_result = feedback_response.ok ?
-            await feedback_response.json() :
+        const feedback_result = feedback_response.status === 200 ?
+            feedback_response.body :
             { feedback_processed: false };
 
         // Step 6: Generate analytics
@@ -1368,7 +1381,7 @@ export async function getKnowledgeGraph(caller: CallerIdentity, query: MemoryRou
         const db = get_database();
         const requested = query.user_id || DEFAULT_USER_ID;
         const user_id = caller.trusted ? requested : caller.user_id;
-        const limit = parseInt(query.limit || '100');
+        const limit = parseBoundedLimit(query.limit, 100, 100);
 
         const effective_user_id = user_id || DEFAULT_USER_ID;
         const scopeFilter = await buildScopeFilter(effective_user_id);
@@ -2063,7 +2076,7 @@ export async function getSemanticFacts(caller: CallerIdentity, query: MemoryRout
     try {
         const requested = query.user_id || DEFAULT_USER_ID;
         const user_id = caller.trusted ? requested : caller.user_id;
-        const limit = parseInt(query.limit || '50');
+        const limit = parseBoundedLimit(query.limit, 50, 200);
         const scopeFilter = await buildScopeFilter(user_id);
 
         const db = get_database();

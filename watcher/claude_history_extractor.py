@@ -167,19 +167,36 @@ def process_history(history_file: str, state: dict, mcp_url: str, api_key: str,
     return stored
 
 
+def resolve_api_key(api_key_stdin: bool = False, api_key_file=None) -> str:
+    if api_key_stdin:
+        return sys.stdin.readline().strip()
+    if api_key_file:
+        with open(os.path.expanduser(api_key_file), encoding="utf-8") as f:
+            return f.read().strip()
+    return os.environ.get("KATRA_API_KEY", DEFAULT_API_KEY).strip()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Katra Claude Code History Extractor")
     parser.add_argument("--once", action="store_true", help="Process history once and exit")
     parser.add_argument("--history-file", default=HISTORY_FILE, help="Path to history.jsonl")
     parser.add_argument("--mcp-url", default=DEFAULT_MCP_URL, help="Katra MCP URL")
-    parser.add_argument("--api-key", default=DEFAULT_API_KEY, help="Katra MCP API key")
+    parser.add_argument("--api-key-stdin", action="store_true",
+                        help="Read the Katra MCP API key from stdin")
+    parser.add_argument("--api-key-file", default=os.environ.get("KATRA_API_KEY_FILE"),
+                        help="Read the Katra MCP API key from a file")
     parser.add_argument("--user-id", default=DEFAULT_USER_ID, help="User ID for stored memories")
     parser.add_argument("--state-file", default=DEFAULT_STATE_FILE, help="State file path")
     parser.add_argument("--interval", type=int, default=SCAN_INTERVAL, help="Scan interval in seconds")
     args = parser.parse_args()
 
-    if not args.api_key:
-        log.error("No API key. Set KATRA_API_KEY env var or --api-key.")
+    try:
+        api_key = resolve_api_key(args.api_key_stdin, args.api_key_file)
+    except OSError as exc:
+        log.error(f"Cannot read API key file: {exc}")
+        sys.exit(1)
+    if not api_key:
+        log.error("No API key. Set KATRA_API_KEY env var or use --api-key-file/--api-key-stdin.")
         sys.exit(1)
 
     log.info(f"Claude Code History Extractor — file: {args.history_file}, MCP: {args.mcp_url}")
@@ -188,7 +205,7 @@ def main():
 
     while True:
         try:
-            stored = process_history(args.history_file, state, args.mcp_url, args.api_key, args.user_id)
+            stored = process_history(args.history_file, state, args.mcp_url, api_key, args.user_id)
             total_stored += stored
             save_state(state, args.state_file)
             log.info(f"Cycle complete: {stored} new sessions stored, {total_stored} total")

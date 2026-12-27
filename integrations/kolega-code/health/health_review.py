@@ -33,6 +33,7 @@ import urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 REPORT_FILE = Path.home() / ".katra" / "inbox" / "health-reports.md"
 NEEDS_OWNER = Path.home() / ".katra" / "inbox" / "needs-owner.md"
@@ -65,7 +66,7 @@ AUTHOR_NAME = AUTHOR_ID.title()
 
 
 def _mongo_password() -> str:
-    """MONGO_PASS env → repo .env → legacy default (no hardcoded secrets)."""
+    """MONGO_PASS env → repo .env (no credential default)."""
     env_pass = os.environ.get("MONGO_PASS", "").strip()
     if env_pass:
         return env_pass
@@ -79,15 +80,29 @@ def _mongo_password() -> str:
                         return val
         except OSError:
             continue
-    return "change-me"
+    return ""
+
+
+def _mongo_uri(password: str) -> str:
+    return (
+        "mongodb://admin:"
+        + quote(password, safe="")
+        + "@127.0.0.1:27017/katra?authSource=admin"
+    )
 
 
 def mongo_query(js: str) -> list:
+    password = _mongo_password()
+    if not password:
+        raise RuntimeError(
+            "MONGO_PASS is not configured (set MONGO_PASS in the environment or repo .env)")
+    # Credentials travel via environment + script via stdin — never argv.
+    env = {**os.environ, "KATRA_MONGO_URI": _mongo_uri(password)}
     out = subprocess.run(
-        ["docker", "exec", "katra-mongo", "mongosh", "--quiet",
-         "-u", "admin", "-p", _mongo_password(), "--authenticationDatabase", "admin",
-         "katra", "--eval", js],
-        capture_output=True, text=True, timeout=120)
+        ["docker", "exec", "-i", "-e", "KATRA_MONGO_URI", "katra-mongo",
+         "sh", "-c",
+         'exec mongosh "$KATRA_MONGO_URI" --quiet --eval "$(cat)"'],
+        input=js, env=env, capture_output=True, text=True, timeout=120)
     if out.returncode != 0:
         raise RuntimeError(out.stderr[-300:])
     raw = out.stdout.strip()

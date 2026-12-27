@@ -24,7 +24,7 @@
  * family.
  */
 import { z } from 'zod';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { zodToJsonSchema } from '../../utils/zod-json-schema.js';
 import type { TextContent } from '@modelcontextprotocol/sdk/types.js';
 import type { CallerIdentity } from '../../utils/caller-identity.js';
 import { get_database } from '../../database/connection.js';
@@ -40,7 +40,7 @@ const metricsInput = z.object({
 
 const armInput = z.object({
   label: z.string().min(1),
-  config: z.record(z.unknown()).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
 });
 
 const registerInput = z.object({

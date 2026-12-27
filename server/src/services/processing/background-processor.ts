@@ -482,7 +482,7 @@ export class BackgroundProcessor {
         await this.createProcessingLogEntry(idempotencyKey, eventId, sessionId);
       }
 
-      console.log(`🧠 Processing event ${eventId}: ${content.substring(0, 50)}...`);
+      console.log(`🧠 Processing event ${eventId} (${content.length} chars)`);
 
     // ── Extraction delta ────────────────────────────────────────────────
     // A session that re-writes a growing transcript hands the extractor the
@@ -944,10 +944,10 @@ export class BackgroundProcessor {
         idMapping.set(entity.id, resolved.canonicalId);
 
         if (resolved.canonicalId !== entity.id) {
-          console.log(`🔗 Entity resolved: "${entity.name}" ${entity.id.slice(-8)} → ${resolved.canonicalId.slice(-8)}`);
+          console.log(`🔗 Entity resolved: ${entity.id.slice(-8)} → ${resolved.canonicalId.slice(-8)}`);
         }
       } catch (error) {
-        console.warn(`⚠️ Entity resolution failed for "${entity.name}", using original ID:`, error);
+        console.warn(`⚠️ Entity resolution failed for ${entity.id.slice(-8)}, using original ID:`, error);
         idMapping.set(entity.id, entity.id);
       }
     }

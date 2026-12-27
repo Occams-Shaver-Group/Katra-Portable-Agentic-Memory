@@ -574,16 +574,24 @@ export async function getSessionIngestionStatus(): Promise<IngestionRouteResult>
 /**
  * Reset ingestion state (for re-ingestion)
  * POST /sessions/reset
+ * Global mutation: admin/trusted callers only.
  */
 export async function resetSessionIngestion(): Promise<IngestionRouteResult> {
   try {
+    if (!getCaller().trusted) {
+      return reply({
+        success: false,
+        error: 'Forbidden: admin or trusted caller required',
+      }, 403);
+    }
     const service = getSessionIngestionService();
     service.resetState();
     return reply({ success: true, message: 'Ingestion state reset' });
   } catch (error) {
+    console.error('Session ingestion reset failed:', error);
     return reply({
       success: false,
-      error: error instanceof Error ? error.message : 'Unknown error',
+      error: 'Internal server error',
     }, 500);
   }
 }

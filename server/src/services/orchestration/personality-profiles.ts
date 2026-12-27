@@ -79,5 +79,5 @@ export const PROFILE_NAMES = Object.keys(PROFILES);
  */
 export function profile(name: string): PersonalityProfile {
   const key = String(name ?? '').trim().toLowerCase();
-  return PROFILES[key] ?? PROFILES.balanced;
+  return Object.hasOwn(PROFILES, key) ? PROFILES[key] : PROFILES.balanced;
 }

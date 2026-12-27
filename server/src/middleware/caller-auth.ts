@@ -34,11 +34,15 @@ import { resolveTenant } from '../kernel/tenant/tenant-service.js';
  * is now resolved per caller, so the dashboard authenticates. The static
  * profile catalogue (`/api/v1/admin/personality/profiles`) stays public: it
  * carries no identity data.
+ *
+ * `/api/v1/admin/memory-search` also left this list: it reads memory content
+ * and is caller-scoped, so it requires an authenticated caller. Exemptions
+ * apply in single-tenant mode only — multi-tenant requests must always present
+ * a key so the tenant can be resolved before any handler runs.
  */
 const AUTH_SKIP_PATHS = new Set([
   '/api/v1/health',
   '/api/v1/admin/dashboard-stats',
-  '/api/v1/admin/memory-search',
   '/api/v1/admin/pubsub/presence',
   '/api/v1/admin/pubsub/topics',
   '/api/v1/admin/pubsub/muted',
@@ -84,17 +88,10 @@ export function createCallerAuthMiddleware(): (c: Context, next: Next) => Promis
     const caller = await resolveCallerFromHono(c);
     const proceed = () => runWithCallerOrDefault(caller, () => next());
 
-    // Skip auth for health checks / read-only dashboard data (identity is
-    // still resolved and set for these paths).
-    // Read methods only: a mutating request on an exempt path must still
-    // present a key.  Without the method check the exemption is a write hole,
-    // not just a read shortcut.
-    const isReadMethod = c.req.method === 'GET' || c.req.method === 'HEAD';
-    if (isReadMethod && AUTH_SKIP_PATHS.has(c.req.path)) {
-      return proceed();
-    }
-
-    // Multi-tenant mode: resolve API key to tenant (existing behavior).
+    // Multi-tenant mode: resolve API key to tenant BEFORE any auth exemption
+    // is considered. An exempt path must never bypass tenant-key validation
+    // or skip tenant resolution (which would route the request to the wrong
+    // database / leave no tenant context).
     if (isMultiTenant()) {
       const auth = c.req.header('Authorization');
       const token = auth?.startsWith('Bearer ') ? auth.slice(7) : null;
@@ -118,6 +115,16 @@ export function createCallerAuthMiddleware(): (c: Context, next: Next) => Promis
         { tenant_id: tenant.tenant_id, database_name: tenant.database_name, plan: tenant.plan },
         () => proceed(),
       );
+    }
+
+    // Single-tenant exemption for health checks / read-only dashboard data
+    // (identity is still resolved and set for these paths).
+    // Read methods only: a mutating request on an exempt path must still
+    // present a key.  Without the method check the exemption is a write hole,
+    // not just a read shortcut.
+    const isReadMethod = c.req.method === 'GET' || c.req.method === 'HEAD';
+    if (isReadMethod && AUTH_SKIP_PATHS.has(c.req.path)) {
+      return proceed();
     }
 
     // Single-tenant mode (default).

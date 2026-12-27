@@ -377,7 +377,9 @@ describe('handleListKatraSkills', () => {
 describe('handleRequestSkill', () => {
   it('defaults the category to operational and reports synthesis success', async () => {
     h.synthesizeFromDescription.mockResolvedValue({ success: true, skillPath: '/skills/deploy.md' });
-    const result = await handleRequestSkill({ description: 'deploy the app' });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRequestSkill({ description: 'deploy the app' }),
+    );
     expect(h.synthesizeFromDescription).toHaveBeenCalledWith('deploy the app', 'operational');
     expect(result).toEqual([{
       type: 'text',
@@ -392,7 +394,9 @@ describe('handleRequestSkill', () => {
 
   it('reports the synthesis failure message', async () => {
     h.synthesizeFromDescription.mockResolvedValue({ success: false, error: 'LLM down' });
-    const result = await handleRequestSkill({ description: 'deploy the app', category: 'decision' });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRequestSkill({ description: 'deploy the app', category: 'decision' }),
+    );
     expect(h.synthesizeFromDescription).toHaveBeenCalledWith('deploy the app', 'decision');
     expect(result).toEqual([{
       type: 'text',
@@ -403,6 +407,14 @@ describe('handleRequestSkill', () => {
   it('rejects an invalid category via zod', async () => {
     await expect(handleRequestSkill({ description: 'x', category: 'nope' })).rejects.toThrow();
     expect(h.synthesizeFromDescription).not.toHaveBeenCalled();
+  });
+
+  it('refuses an untrusted caller without calling synthesis', async () => {
+    const result = await runWithCaller(AGENT_A, () =>
+      handleRequestSkill({ description: 'deploy the app' }),
+    );
+    expect(h.synthesizeFromDescription).not.toHaveBeenCalled();
+    expect(result[0].text).toContain('Not authorized');
   });
 });
 
@@ -669,12 +681,14 @@ describe('handleListSkillCandidates', () => {
 describe('handleRecordSkillOutcome', () => {
   it('records feedback with an mcp session id and reports the new confidence', async () => {
     h.load.mockReturnValue({ metadata: SKILL_META, content: '' });
-    const result = await handleRecordSkillOutcome({
-      skill_name: 'deploy-app',
-      outcome: 'success',
-      notes: 'great',
-      task_description: 'deploy',
-    });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRecordSkillOutcome({
+        skill_name: 'deploy-app',
+        outcome: 'success',
+        notes: 'great',
+        task_description: 'deploy',
+      }),
+    );
     expect(h.recordFeedback).toHaveBeenCalledTimes(1);
     const [skillName, sessionId, outcome, notes, taskDescription] = h.recordFeedback.mock.calls[0];
     expect(skillName).toBe('deploy-app');
@@ -694,7 +708,9 @@ describe('handleRecordSkillOutcome', () => {
 
   it('renders ? when the skill cannot be re-loaded', async () => {
     h.load.mockReturnValue(null);
-    const result = await handleRecordSkillOutcome({ skill_name: 'ghost', outcome: 'failure' });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRecordSkillOutcome({ skill_name: 'ghost', outcome: 'failure' }),
+    );
     expect(h.recordFeedback).toHaveBeenCalledWith('ghost', expect.any(String), 'failure', undefined, undefined);
     expect(result[0].text).toContain('**New confidence:** ?%');
   });
@@ -704,6 +720,14 @@ describe('handleRecordSkillOutcome', () => {
       handleRecordSkillOutcome({ skill_name: 'deploy-app', outcome: 'maybe' }),
     ).rejects.toThrow();
     expect(h.recordFeedback).not.toHaveBeenCalled();
+  });
+
+  it('refuses an untrusted caller without recording feedback', async () => {
+    const result = await runWithCaller(AGENT_A, () =>
+      handleRecordSkillOutcome({ skill_name: 'deploy-app', outcome: 'failure' }),
+    );
+    expect(h.recordFeedback).not.toHaveBeenCalled();
+    expect(result[0].text).toContain('Not authorized');
   });
 });
 
@@ -769,7 +793,9 @@ describe('handleRefineSkill', () => {
       newPath: '/skills/deploy-app/SKILL.md',
       changes: 'improved steps',
     });
-    const result = await handleRefineSkill({ skill_name: 'deploy-app' });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRefineSkill({ skill_name: 'deploy-app' }),
+    );
     expect(h.refineSkill).toHaveBeenCalledWith('deploy-app');
     expect(result).toEqual([{
       type: 'text',
@@ -785,13 +811,25 @@ describe('handleRefineSkill', () => {
 
   it('falls back to the default changes line when none are reported', async () => {
     h.refineSkill.mockResolvedValue({ success: true, newPath: '/skills/deploy-app/SKILL.md' });
-    const result = await handleRefineSkill({ skill_name: 'deploy-app' });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRefineSkill({ skill_name: 'deploy-app' }),
+    );
     expect(result[0].text).toContain('**Changes:** See refined SKILL.md for details');
   });
 
   it('reports the refinement failure message', async () => {
     h.refineSkill.mockResolvedValue({ success: false, error: 'not challenged' });
-    const result = await handleRefineSkill({ skill_name: 'deploy-app' });
+    const result = await runWithCaller(TRUSTED, () =>
+      handleRefineSkill({ skill_name: 'deploy-app' }),
+    );
     expect(result).toEqual([{ type: 'text', text: '❌ Refinement failed: not challenged' }]);
+  });
+
+  it('refuses an untrusted caller without refining', async () => {
+    const result = await runWithCaller(AGENT_A, () =>
+      handleRefineSkill({ skill_name: 'deploy-app' }),
+    );
+    expect(h.refineSkill).not.toHaveBeenCalled();
+    expect(result[0].text).toContain('Not authorized');
   });
 });

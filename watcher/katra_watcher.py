@@ -191,7 +191,7 @@ def load_platform_config(config_path: str = None) -> tuple[list[dict], str, str,
     """Load multi-platform session directory config.
     Returns (platforms, mcp_url, api_key, state_file, default_user_id)."""
     mcp_url = DEFAULT_MCP_URL
-    api_key = DEFAULT_API_KEY
+    api_key = os.environ.get("KATRA_API_KEY", DEFAULT_API_KEY)
     state_file = DEFAULT_STATE_FILE
     user_id = "default"
 
@@ -219,13 +219,25 @@ def load_platform_config(config_path: str = None) -> tuple[list[dict], str, str,
     }], mcp_url, api_key, state_file, user_id
 
 
+def resolve_api_key(api_key_stdin: bool = False, api_key_file=None) -> str:
+    if api_key_stdin:
+        return sys.stdin.readline().strip()
+    if api_key_file:
+        with open(os.path.expanduser(api_key_file), encoding="utf-8") as f:
+            return f.read().strip()
+    return os.environ.get("KATRA_API_KEY", DEFAULT_API_KEY).strip()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Katra Multi-Platform Session Memory Watcher")
     parser.add_argument("--once", action="store_true", help="Process all sessions once and exit")
     parser.add_argument("--config", default=None, help="Path to multi-platform watcher-config.json")
     parser.add_argument("--sessions-dir", default=None, help="Override session directory")
     parser.add_argument("--mcp-url", default=None, help="Override MCP server URL")
-    parser.add_argument("--api-key", default=None, help="Override API key")
+    parser.add_argument("--api-key-stdin", action="store_true",
+                        help="Read the MCP API key from stdin instead of argv")
+    parser.add_argument("--api-key-file", default=os.environ.get("KATRA_API_KEY_FILE"),
+                        help="Read the MCP API key from a file instead of argv")
     parser.add_argument("--user-id", default=None, help="Override default user ID")
     parser.add_argument("--interval", type=int, default=30, help="Scan interval in seconds (default: 30)")
     args = parser.parse_args()
@@ -235,8 +247,14 @@ def main():
     # Apply CLI overrides
     if args.mcp_url:
         mcp_url = args.mcp_url
-    if args.api_key:
-        api_key = args.api_key
+    if args.api_key_stdin or args.api_key_file:
+        try:
+            api_key = resolve_api_key(args.api_key_stdin, args.api_key_file)
+        except OSError as exc:
+            log.error(f"Cannot read API key file: {exc}")
+            sys.exit(1)
+    if not api_key:
+        api_key = os.environ.get("KATRA_API_KEY", "").strip()
     if args.user_id:
         user_id = args.user_id
     if args.sessions_dir:
@@ -244,7 +262,8 @@ def main():
                        "glob": "**/*.jsonl", "exclude": ["trajectory"]}]
 
     if not api_key:
-        log.error("No API key. Set KATRA_API_KEY env var or api_key in config.")
+        log.error("No API key. Set KATRA_API_KEY env var, api_key in config, "
+                  "or use --api-key-file/--api-key-stdin.")
         sys.exit(1)
 
     log.info(f"Katra Memory Watcher — {len(platforms)} platform(s), MCP: {mcp_url}")

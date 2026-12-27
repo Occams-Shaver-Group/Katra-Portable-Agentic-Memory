@@ -16,14 +16,14 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The bridge's registry check reads the pre-change module out of git
           # (f8b745c) to prove no profile value drifted; a shallow clone can
           # only skip that proof. The history is a few megabytes.
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -116,7 +116,7 @@ jobs:
     steps:
       # Full history: the commit-identity gate reads every commit, and a
       # depth-1 checkout would silently pass.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 

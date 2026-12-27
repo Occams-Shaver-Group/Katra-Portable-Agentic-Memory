@@ -5,7 +5,7 @@
  *  - source assertions: the middleware delegates key validation and
  *    resolved-caller fallback to the kernel/caller-auth helpers, and the four
  *    routes mount createKatraAuthMiddleware instead of hand-rolling auth;
- *  - behaviour: Bearer/raw/query token extraction, allowQueryToken,
+ *  - behaviour: Bearer/raw/X-MCP-Auth header extraction, query-token refusal,
  *    acceptResolvedCaller + runWithCaller, requireBearer, unauthorizedMessage
  *    and onReject.
  */
@@ -114,7 +114,7 @@ describe('createKatraAuthMiddleware — behaviour', () => {
     expect(mocks.runWithCaller).not.toHaveBeenCalled();
   });
 
-  it('accepts a valid raw Authorization header and a ?token= query token by default', async () => {
+  it('accepts a valid raw Authorization header and an X-MCP-Auth header', async () => {
     const raw = await requestProtected(createApp(), {
       headers: { Authorization: VALID_KEY },
     });
@@ -122,16 +122,16 @@ describe('createKatraAuthMiddleware — behaviour', () => {
     expect(mocks.validateKatraKey).toHaveBeenCalledWith(VALID_KEY);
 
     mocks.validateKatraKey.mockClear();
-    const query = await requestProtected(createApp(), {
-      path: `/protected?token=${VALID_KEY}`,
+    const xMcpAuth = await requestProtected(createApp(), {
+      headers: { 'X-MCP-Auth': VALID_KEY },
     });
-    expect(query.status).toBe(200);
-    expect(await query.json()).toEqual({ ok: true });
+    expect(xMcpAuth.status).toBe(200);
+    expect(await xMcpAuth.json()).toEqual({ ok: true });
     expect(mocks.validateKatraKey).toHaveBeenCalledWith(VALID_KEY);
   });
 
-  it('allowQueryToken: false rejects the query token while a header token still works', async () => {
-    const query = await requestProtected(createApp({ allowQueryToken: false }), {
+  it('never accepts a ?token= query-string key (headers only)', async () => {
+    const query = await requestProtected(createApp(), {
       path: `/protected?token=${VALID_KEY}`,
     });
     expect(query.status).toBe(401);
@@ -141,7 +141,7 @@ describe('createKatraAuthMiddleware — behaviour', () => {
     });
     expect(mocks.validateKatraKey).toHaveBeenCalledWith('');
 
-    const header = await requestProtected(createApp({ allowQueryToken: false }), {
+    const header = await requestProtected(createApp(), {
       headers: { Authorization: `Bearer ${VALID_KEY}` },
     });
     expect(header.status).toBe(200);

@@ -19,6 +19,7 @@ import { llmService } from '../infrastructure/llm-service.js';
 import type { Db, Collection } from 'mongodb';
 import { ValenceTagger } from '../../kernel/affect/valence-tagger.js';
 import { assertVaultCollectionAllowed } from '../../kernel/vault/denylist.js';
+import { getCaller } from '../../kernel/auth/caller-identity.js';
 import { getMemoryIngestHooks } from './memory-ingest-hooks.js';
 import { propositionOf, type Proposition } from './proposition-key.js';
 import { episodicPropositionFilter, buildEpisodicMergeUpdate } from './proposition-merge.js';
@@ -624,14 +625,27 @@ export class EpisodicEventManager {
   }
 
   /**
-   * Get events for a specific session
+   * Get events for a specific session, scoped to a user.
+   * Defaults the identity to the current caller so cross-user session reads
+   * are impossible unless an internal caller explicitly names a userId.
    */
-  async getSessionEvents(sessionId: string, limit: number = 10): Promise<StoredEpisodicEvent[]> {
+  async getSessionEvents(sessionId: string, limit: number = 10, userId?: string): Promise<StoredEpisodicEvent[]> {
+    let effectiveLimit = typeof limit === 'number' ? limit : 10;
+    if (!Number.isFinite(effectiveLimit) || effectiveLimit <= 0) effectiveLimit = 10;
+    effectiveLimit = Math.min(Math.floor(effectiveLimit), 200);
+
+    const caller = getCaller();
+    const scopedUserId =
+      typeof userId === 'string' && userId.trim().length > 0
+        ? userId.trim()
+        : caller.user_id;
+
     const documents = await this.collection.find({
-      session_id: sessionId
+      session_id: sessionId,
+      user_id: scopedUserId
     })
     .sort({ timestamp: -1 })
-    .limit(limit)
+    .limit(effectiveLimit)
     .toArray();
     
     return documents as unknown as StoredEpisodicEvent[];

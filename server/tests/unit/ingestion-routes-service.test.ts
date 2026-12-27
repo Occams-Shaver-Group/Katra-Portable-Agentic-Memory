@@ -448,7 +448,7 @@ describe('thin adapter — remaining endpoints', () => {
     expect(state.sessionIngests).toEqual(['agent-a']);
   });
 
-  it('GET /sessions/status and POST /sessions/reset delegate to the session service', async () => {
+  it('GET /sessions/status delegates; POST /sessions/reset requires an admin/trusted caller', async () => {
     const status = await get(AGENT_A_KEY, '/api/v1/ingestion/sessions/status');
     expect(status.status).toBe(200);
     expect(await status.json()).toEqual({
@@ -456,7 +456,16 @@ describe('thin adapter — remaining endpoints', () => {
       status: { ingested: 7, last_run: '2026-01-01T00:00:00.000Z' },
     });
 
-    const reset = await post(AGENT_A_KEY, '/api/v1/ingestion/sessions/reset', {});
+    const denied = await post(AGENT_A_KEY, '/api/v1/ingestion/sessions/reset', {});
+    expect(denied.status).toBe(403);
+    expect((await denied.json()).success).toBe(false);
+    expect(state.sessionResets).toBe(0);
+
+    process.env.MCP_API_KEY = LEGACY_MCP_KEY;
+    process.env.KATRA_API_KEY = ADMIN_KEY;
+    await ensureApiKeys();
+
+    const reset = await post(ADMIN_KEY, '/api/v1/ingestion/sessions/reset', {});
     expect(reset.status).toBe(200);
     expect(await reset.json()).toEqual({ success: true, message: 'Ingestion state reset' });
     expect(state.sessionResets).toBe(1);
