@@ -1,0 +1,16 @@
+{
+  "_comment": "Off-host supervisor config. Run on a different machine than the monitored host. power_cycle is disabled by default because it requires an operator-supplied out-of-band switch command.",
+  "host_alias": "host-a",
+  "remote_probe_command": "PYTHONPATH=/opt/self-heal python3 -m selfheal.cli --config /etc/self-heal/config.json probe --json",
+  "ssh_options": ["BatchMode=yes", "ConnectTimeout=8"],
+  "ssh_timeout_s": 15,
+  "interval_s": 60,
+  "failure_threshold": 3,
+  "state_dir": "~/.local/state/self-heal-offhost",
+  "power_cycle": {
+    "enabled": false,
+    "command": [],
+    "min_outage_s": 900,
+    "cooldown_s": 3600
+  }
+}

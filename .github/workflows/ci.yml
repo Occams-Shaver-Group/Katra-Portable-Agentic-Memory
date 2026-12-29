@@ -72,6 +72,12 @@ jobs:
         working-directory: .
         run: python3 integrations/kolega-code/scripts/test_migrate_stale_deepseek_ids.py
 
+      # Self-heal host watchdog: stdlib-only hermetic tests (fake runners and
+      # fake HTTP probes; no Docker, network, Ollama or host mutation).
+      - name: Self-heal watchdog tests
+        working-directory: .
+        run: python3 -m unittest discover -s integrations/self-heal/tests -q
+
       - name: Install dependencies
         run: npm ci
 

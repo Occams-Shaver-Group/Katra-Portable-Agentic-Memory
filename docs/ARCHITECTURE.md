@@ -180,6 +180,8 @@ The internal modules that used to live there moved to their domain homes in F5.1
 
 **`integrations/offline-reconnect/` is an EXTERNAL host-recovery sidecar.** It holds deterministic recovery skills (stdlib-only Python), a dispatcher loop and systemd watchdog units that run on the host to restore connectivity when the network drops; the `wifi-firmware-recovery` and `katra-wake-ritual` skill docs reference it. It is **not** part of Katra's skill system: Katra's real procedural skills are the `SKILL.md` files under `server/src/skills/` (procedural muscle memory, surfaced by the skill-engine MCP tools).
 
+**`integrations/self-heal/` is an EXTERNAL host-service watchdog and diagnostic toolkit.** Its deterministic Python watcher probes configured services, tailnet state, gateway and disk, then runs an allowlisted recovery skill after a failure threshold. Optional local-model routing only selects a skill name from the closed `skills-md/` catalog; the model never supplies commands. The `offhost/` supervisor runs on a different machine, records unreachability and can optionally invoke an operator-supplied out-of-band power-cycle command. It is not part of Katra's skill system and cannot recover a hard-hung host from inside that host.
+
 ### Data migration & hardening (Phase 6)
 
 Phase 6 adds a kernel data-migration framework, four backfill migrations and hardening suites. F6.9 is documentation only — no source behaviour changes.
@@ -578,10 +580,14 @@ katra/
 │   │   ├── ensure-bridge.sh
 │   │   ├── scripts/          # per-agent wake helpers (wake-<agent>.sh)
 │   │   └── kolega_katra_bridge/   # Python hook package
-│   └── offline-reconnect/    # EXTERNAL host-recovery sidecar (not Katra's skill system)
-│       ├── skills/           # deterministic recovery skills (s01–s17, stdlib-only Python)
-│       ├── dispatcher/       # snapshot, verify, ollama client, dispatch loop
-│       └── watchdog/         # net-watchdog units + wake-check.sh
+│   ├── offline-reconnect/    # EXTERNAL host-recovery sidecar (not Katra's skill system)
+│   │   ├── skills/           # deterministic recovery skills (s01–s17, stdlib-only Python)
+│   │   ├── dispatcher/       # snapshot, verify, ollama client, dispatch loop
+│   │   └── watchdog/         # net-watchdog units + wake-check.sh
+│   └── self-heal/            # EXTERNAL host service watchdog + SKILL.md diagnostics
+│       ├── selfheal/         # probes, policy, allowlisted actions, engine, CLI
+│       ├── skills-md/        # SKILL.md diagnostic and recovery runbooks
+│       └── offhost/          # out-of-band supervisor + optional power-cycle hook
 │
 ├── watcher/                  # Passive session-log extractors (Katra)
 │   ├── katra_watcher.py

@@ -1,0 +1,66 @@
+{
+  "_comment": "self-heal configuration. Configure real container names, interface and paths for the deployment; do not commit deployment-specific values.",
+  "state_dir": "/var/lib/self-heal",
+  "host_label": "host-a",
+  "stop_files": ["/etc/self-heal/STOP", "/run/self-heal/STOP"],
+  "skills_dir": null,
+  "services": [
+    {
+      "name": "katra",
+      "container": "katra-server",
+      "health_url": "http://127.0.0.1:9012/api/v1/health",
+      "restart": true,
+      "compose_service": "server"
+    },
+    {
+      "name": "mongo",
+      "container": "katra-mongo",
+      "restart": false
+    },
+    {
+      "name": "redis",
+      "container": "katra-redis",
+      "restart": false
+    }
+  ],
+  "network": {
+    "iface": "eth0",
+    "gateway": null,
+    "tailscaled_unit": "tailscaled",
+    "tailscale_required": true,
+    "allow_tailscale_restart": true,
+    "allow_iface_bounce": false
+  },
+  "probes": {
+    "failure_threshold": 3,
+    "cooldown_s": 600,
+    "min_action_gap_s": 60,
+    "max_mutations_per_hour": 6,
+    "max_mutations_per_run": 3,
+    "max_reboots_per_day": 1,
+    "probe_timeout_s": 5,
+    "disk_warn_pct": 10
+  },
+  "actions": {
+    "allow_container_restart": true,
+    "allow_compose_up": false,
+    "compose_project_dir": null,
+    "compose_file": "docker-compose.yml",
+    "allow_reboot": false,
+    "reboot_min_uptime_s": 600,
+    "reboot_requires_recovery_attempt": true,
+    "forensics_dir": null
+  },
+  "llm": {
+    "enabled": true,
+    "url": "http://127.0.0.1:11434",
+    "model": "qwen2.5-coder:7b",
+    "fallback_model": "llama3.1:8b",
+    "timeout_s": 45
+  },
+  "logging": {
+    "max_bytes": 1048576
+  },
+  "backup_logs": [],
+  "smart_device": ""
+}

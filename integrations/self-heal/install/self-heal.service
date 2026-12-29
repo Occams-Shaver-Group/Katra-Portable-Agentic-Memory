@@ -1,0 +1,12 @@
+[Unit]
+Description=self-heal host service watchdog
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=__APP_DIR__
+ExecStart=/usr/bin/python3 -m selfheal.cli --config __CONFIG__ run
+SuccessExitStatus=0 2
+TimeoutStartSec=180
+Nice=10

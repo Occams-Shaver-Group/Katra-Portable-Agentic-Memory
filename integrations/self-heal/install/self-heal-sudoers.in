@@ -1,0 +1,5 @@
+# self-heal NOPASSWD allowlist — installed by `install.sh --grant-user <user>`.
+# Grants only the exact commands the deterministic recovery skills call with
+# elevated=True. The local model never constructs commands.
+__USER__ ALL=(root) NOPASSWD: /usr/bin/true, \
+    /usr/bin/systemctl restart tailscaled
